@@ -176,6 +176,7 @@ pub struct KitsuneApp {
 
     pub busy: bool,
     pub connecting: bool,
+    connection_target: Option<(bool, Instant)>,
     pub last_message: Option<(String, bool, Tab)>,
     last_poll: Instant,
 
@@ -205,6 +206,7 @@ pub struct KitsuneApp {
 }
 
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
+const CONNECTION_SETTLE_TIMEOUT: Duration = Duration::from_secs(15);
 
 impl KitsuneApp {
     pub fn new(cc: &eframe::CreationContext<'_>, start_minimized: bool) -> Self {
@@ -263,6 +265,7 @@ impl KitsuneApp {
             operator_prompt_dismissed: HashSet::new(),
             busy: false,
             connecting: false,
+            connection_target: None,
             last_message: None,
             last_poll: Instant::now() - POLL_INTERVAL,
             ping_target: String::new(),
@@ -306,7 +309,24 @@ impl KitsuneApp {
 
     pub fn dispatch_connection(&mut self, action: Action) {
         self.connecting = true;
+        self.connection_target = Some((matches!(action, Action::Up), Instant::now()));
         self.dispatch(action);
+    }
+
+    // ! `tailscale up`/`down` return before the next status poll reports the
+    // new state, so drawing the switch straight from `status` made it snap back
+    // to the old position and only flip later. It holds the requested position
+    // until a status read confirms it (or the request fails or times out).
+    pub fn connection_switch_on(&self) -> bool {
+        match self.connection_target {
+            Some((target, _)) => target,
+            None => self.status.as_ref().is_some_and(|s| s.is_running()),
+        }
+    }
+
+    fn settle_connection(&mut self) {
+        self.connecting = false;
+        self.connection_target = None;
     }
 
     pub fn connect(&mut self) {
@@ -495,6 +515,9 @@ impl KitsuneApp {
                             self.send(Action::RefreshPrefs);
                             self.send(Action::RefreshProfiles);
                         }
+                        if self.connection_target.is_some_and(|(target, _)| target == status.is_running()) {
+                            self.settle_connection();
+                        }
                         self.status = Some(status);
                         self.status_error = None;
                     }
@@ -512,8 +535,8 @@ impl KitsuneApp {
                 }
                 Event::ActionDone(label, result) => {
                     self.busy = false;
-                    if label == "up" || label == "down" {
-                        self.connecting = false;
+                    if (label == "up" || label == "down") && result.is_err() {
+                        self.settle_connection();
                     }
                     let tab = self.tab;
                     self.last_message = result
@@ -554,6 +577,10 @@ impl KitsuneApp {
             if self.terminal_log.len() > TERMINAL_LOG_CAP {
                 self.terminal_log.pop_front();
             }
+        }
+
+        if self.connection_target.is_some_and(|(_, at)| at.elapsed() >= CONNECTION_SETTLE_TIMEOUT) {
+            self.settle_connection();
         }
 
         if self.last_poll.elapsed() >= POLL_INTERVAL {
