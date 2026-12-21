@@ -316,8 +316,12 @@ pub fn is_operator_permission_error(message: &str) -> bool {
     message.contains("Access denied") && message.contains("prefs write access denied")
 }
 
+pub fn current_user() -> Option<String> {
+    std::env::var("USER").ok().filter(|u| !u.is_empty())
+}
+
 pub fn grant_operator_permission() -> Result<()> {
-    let user = std::env::var("USER").context("$USER is not set")?;
+    let user = current_user().context("$USER is not set")?;
     let arg = format!("--operator={user}");
     let output = host_command("pkexec")
         .args([BIN, "set", &arg])

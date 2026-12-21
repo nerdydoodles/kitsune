@@ -316,6 +316,11 @@ narrative version, for orientation before you go looking.
   leaving the app stuck on "Loading status..." while actually connected.
   List/map fields use `deserialize_with = "null_as_default"`, and
   `peers_sorted` drops peers with an empty `ID`.
+- **The operator permission is per account.** `OperatorUser` lives in each
+  profile's prefs, so a freshly added account can't be driven without sudo
+  until it's granted again. The Status tab shows an explanatory card
+  (`KitsuneApp::operator_prompt_user`) whenever the active account lacks it,
+  rather than waiting for the first action to fail with "Access denied".
 - **The Phosphor font family must stay separate.** `widgets/icon.rs`'s
   glyphs are registered under their own dedicated family,
   `theme::family_phosphor()` — deliberately *not* merged as a fallback into

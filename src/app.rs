@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -172,6 +172,7 @@ pub struct KitsuneApp {
     pub profiles: Vec<SwitchProfile>,
     status_identity: Option<(String, String, String)>,
     pub login: Option<LoginSession>,
+    operator_prompt_dismissed: HashSet<String>,
 
     pub busy: bool,
     pub connecting: bool,
@@ -259,6 +260,7 @@ impl KitsuneApp {
             profiles: Vec::new(),
             status_identity: None,
             login: None,
+            operator_prompt_dismissed: HashSet::new(),
             busy: false,
             connecting: false,
             last_message: None,
@@ -398,6 +400,24 @@ impl KitsuneApp {
         match &self.last_message {
             Some((msg, true, _)) => tailscale::is_operator_permission_error(msg),
             _ => false,
+        }
+    }
+
+    // ! `OperatorUser` is a per-profile pref: every newly added account starts
+    // without it, and every `tailscale set`/`up`/`down` then fails with
+    // "Access denied" until it's granted again.
+    pub fn operator_prompt_user(&self) -> Option<String> {
+        let user = tailscale::current_user().filter(|u| u != "root")?;
+        let prefs = self.prefs.as_ref()?;
+        let status = self.status.as_ref()?;
+        let account_known = !status.needs_login() && !status.self_.id.is_empty();
+        let dismissed = self.operator_prompt_dismissed.contains(&status.self_.id);
+        (account_known && !dismissed && self.login.is_none() && prefs.operator_user != user).then_some(user)
+    }
+
+    pub fn dismiss_operator_prompt(&mut self) {
+        if let Some(status) = &self.status {
+            self.operator_prompt_dismissed.insert(status.self_.id.clone());
         }
     }
 

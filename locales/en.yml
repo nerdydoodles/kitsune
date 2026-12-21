@@ -113,6 +113,13 @@ modal:
   remove_verb: "Remove"
   remove_body: "This removes %{account} on %{tailnet} from this device. You can add it back later by logging in again."
 
+operator:
+  title: "Allow Kitsune to manage Tailscale"
+  body: "By default, only the system administrator can change Tailscale's settings. Allow your user (%{user}) to operate Tailscale so Kitsune can connect, disconnect, pick an exit node and change preferences without asking for your password every time. You'll be asked for your password once now."
+  per_account: "Tailscale saves this permission per account, so each account you add needs it once."
+  allow: "Allow"
+  not_now: "Not now"
+
 banner:
   fix_permission: "Fix permission"
 
