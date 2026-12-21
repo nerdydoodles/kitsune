@@ -79,7 +79,11 @@ fn connection_card(app: &mut KitsuneApp, ui: &mut egui::Ui, palette: &Palette) {
                 ui.add_enabled_ui(!app.connecting, |ui| {
                     let mut on = running;
                     if widgets::toggle_switch(ui, palette, &mut on).changed() {
-                        app.dispatch_connection(if on { Action::Up } else { Action::Down });
+                        if on {
+                            app.connect();
+                        } else {
+                            app.dispatch_connection(Action::Down);
+                        }
                     }
                 });
             });

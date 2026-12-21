@@ -1,10 +1,11 @@
 use std::collections::VecDeque;
 use std::sync::mpsc::{Receiver, Sender};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use rust_i18n::t;
 
-use crate::tailscale::{self, LogLine, Prefs, Status, SwitchProfile};
+use crate::tailscale::{self, Interactive, LogLine, Prefs, Status, SwitchProfile};
 use crate::theme::{self, Palette, Theme};
 use crate::widgets::logo;
 use crate::{autostart, tray};
@@ -41,6 +42,7 @@ fn friendly_action_label(label: &str) -> String {
         "logout" => t!("errors.couldnt_log_out"),
         "switch" => t!("errors.couldnt_switch_accounts"),
         "remove-account" => t!("errors.couldnt_remove_account"),
+        "add-account" => t!("errors.couldnt_add_account"),
         "exit-node" => t!("errors.couldnt_set_exit_node"),
         "pref" => t!("errors.couldnt_update_preference"),
         "operator" => t!("errors.couldnt_grant_permission"),
@@ -73,6 +75,13 @@ pub enum Event {
     Profiles(Result<Vec<SwitchProfile>, String>),
     ActionDone(&'static str, Result<(), String>),
     TextOutput(&'static str, Result<String, String>),
+    LoginDone(&'static str, Arc<Interactive>, Result<(), String>),
+}
+
+pub struct LoginSession {
+    process: Arc<Interactive>,
+    return_to: Option<String>,
+    url_opened: bool,
 }
 
 fn spawn_worker(action_rx: Receiver<Action>, event_tx: Sender<Event>) {
@@ -150,6 +159,7 @@ pub enum ToolRun {
 
 pub struct KitsuneApp {
     action_tx: Sender<Action>,
+    event_tx: Sender<Event>,
     event_rx: Receiver<Event>,
 
     pub tab: Tab,
@@ -160,6 +170,8 @@ pub struct KitsuneApp {
     pub status_error: Option<String>,
     pub prefs: Option<Prefs>,
     pub profiles: Vec<SwitchProfile>,
+    status_identity: Option<(String, String, String)>,
+    pub login: Option<LoginSession>,
 
     pub busy: bool,
     pub connecting: bool,
@@ -220,7 +232,7 @@ impl KitsuneApp {
 
         let (action_tx, action_rx) = std::sync::mpsc::channel();
         let (event_tx, event_rx) = std::sync::mpsc::channel();
-        spawn_worker(action_rx, event_tx);
+        spawn_worker(action_rx, event_tx.clone());
 
         let (log_tx, log_rx) = std::sync::mpsc::channel();
         tailscale::set_log_sender(log_tx);
@@ -235,6 +247,7 @@ impl KitsuneApp {
 
         let app = Self {
             action_tx,
+            event_tx,
             event_rx,
             tab: Tab::Status,
             theme,
@@ -244,6 +257,8 @@ impl KitsuneApp {
             status_error: None,
             prefs: None,
             profiles: Vec::new(),
+            status_identity: None,
+            login: None,
             busy: false,
             connecting: false,
             last_message: None,
@@ -279,6 +294,9 @@ impl KitsuneApp {
     }
 
     pub fn dispatch(&mut self, action: Action) {
+        if matches!(action, Action::SwitchProfile(_) | Action::Logout | Action::Down) {
+            self.abandon_login();
+        }
         self.busy = true;
         self.last_message = None;
         self.send(action);
@@ -287,6 +305,68 @@ impl KitsuneApp {
     pub fn dispatch_connection(&mut self, action: Action) {
         self.connecting = true;
         self.dispatch(action);
+    }
+
+    pub fn connect(&mut self) {
+        if self.status.as_ref().is_some_and(|s| s.needs_login()) {
+            self.start_login("up", &["up"], None);
+            self.tab = Tab::Status;
+        } else {
+            self.dispatch_connection(Action::Up);
+        }
+    }
+
+    pub fn add_account(&mut self) {
+        let return_to = self.profiles.iter().find(|p| p.selected).map(|p| p.id.clone());
+        self.start_login("add-account", &["login"], return_to);
+        self.tab = Tab::Status;
+    }
+
+    pub fn cancel_login(&mut self) {
+        if let Some(return_to) = self.login.as_ref().and_then(|l| l.return_to.clone()) {
+            self.dispatch(Action::SwitchProfile(return_to));
+        } else {
+            self.abandon_login();
+            self.refresh_all();
+        }
+    }
+
+    fn abandon_login(&mut self) {
+        if let Some(login) = self.login.take() {
+            login.process.cancel();
+        }
+    }
+
+    fn start_login(&mut self, label: &'static str, args: &[&str], return_to: Option<String>) {
+        self.abandon_login();
+        self.last_message = None;
+        match Interactive::spawn(args) {
+            Ok(process) => {
+                let process = Arc::new(process);
+                let event_tx = self.event_tx.clone();
+                let waiting = process.clone();
+                std::thread::spawn(move || {
+                    let result = waiting.wait().map_err(|e| e.to_string());
+                    let _ = event_tx.send(Event::LoginDone(label, waiting, result));
+                });
+                self.login = Some(LoginSession { process, return_to, url_opened: false });
+                self.send(Action::RefreshStatus);
+            }
+            Err(e) => {
+                self.last_message = Some((format!("{}: {e}", friendly_action_label(label)), true, self.tab));
+            }
+        }
+    }
+
+    fn open_login_url_once(&mut self) {
+        let Some(login) = &mut self.login else { return };
+        if login.url_opened {
+            return;
+        }
+        if let Some(status) = self.status.as_ref().filter(|s| s.needs_login() && !s.auth_url.is_empty()) {
+            let _ = open::that(&status.auth_url);
+            login.url_opened = true;
+        }
     }
 
     pub fn dispatch_ping(&mut self, host: String) {
@@ -381,6 +461,20 @@ impl KitsuneApp {
             match event {
                 Event::Status(result) => match *result {
                     Ok(status) => {
+                        let identity = (
+                            status.self_.id.clone(),
+                            status.current_tailnet.as_ref().map(|t| t.name.clone()).unwrap_or_default(),
+                            status.backend_state.clone(),
+                        );
+                        if self.status_identity.as_ref() != Some(&identity) {
+                            if self.status_identity.as_ref().is_some_and(|old| old.0 != identity.0) {
+                                self.ping_output.clear();
+                                self.netcheck_output.clear();
+                            }
+                            self.status_identity = Some(identity);
+                            self.send(Action::RefreshPrefs);
+                            self.send(Action::RefreshProfiles);
+                        }
                         self.status = Some(status);
                         self.status_error = None;
                     }
@@ -406,6 +500,16 @@ impl KitsuneApp {
                         .err()
                         .map(|e| (format!("{}: {e}", friendly_action_label(label)), true, tab));
                     self.refresh_all();
+                }
+                Event::LoginDone(label, process, result) => {
+                    if self.login.as_ref().is_some_and(|l| Arc::ptr_eq(&l.process, &process)) {
+                        self.login = None;
+                        let tab = self.tab;
+                        self.last_message = result
+                            .err()
+                            .map(|e| (format!("{}: {e}", friendly_action_label(label)), true, tab));
+                        self.refresh_all();
+                    }
                 }
                 Event::TextOutput(label, result) => {
                     self.busy = false;
@@ -435,8 +539,12 @@ impl KitsuneApp {
         if self.last_poll.elapsed() >= POLL_INTERVAL {
             self.last_poll = Instant::now();
             self.send(Action::RefreshStatus);
+            if self.tab == Tab::Accounts {
+                self.send(Action::RefreshProfiles);
+            }
         }
 
+        self.open_login_url_once();
         self.sync_tray();
     }
 }
@@ -461,8 +569,11 @@ impl eframe::App for KitsuneApp {
             match cmd {
                 tray::TrayCommand::ToggleConnection => {
                     if !self.connecting {
-                        let connected = self.status.as_ref().is_some_and(|s| s.is_running());
-                        self.dispatch_connection(if connected { Action::Down } else { Action::Up });
+                        if self.status.as_ref().is_some_and(|s| s.is_running()) {
+                            self.dispatch_connection(Action::Down);
+                        } else {
+                            self.connect();
+                        }
                     }
                 }
                 tray::TrayCommand::SetExitNode(name) => {
@@ -484,6 +595,10 @@ impl eframe::App for KitsuneApp {
 
         ctx.request_repaint_after(Duration::from_millis(300));
         crate::ui::draw(self, ctx);
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.abandon_login();
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {

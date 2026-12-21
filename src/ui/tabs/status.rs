@@ -10,7 +10,10 @@ const COPIED_FEEDBACK: std::time::Duration = std::time::Duration::from_millis(12
 
 pub(crate) fn render(app: &mut KitsuneApp, ui: &mut egui::Ui, palette: &Palette) {
     let Some(status) = app.status.clone() else {
-        ui.label(egui::RichText::new(t!("common.loading_status")).color(palette.text_secondary));
+        match &app.status_error {
+            Some(error) => ui.label(egui::RichText::new(t!("status.couldnt_read_status", error = error)).color(palette.danger)),
+            None => ui.label(egui::RichText::new(t!("common.loading_status")).color(palette.text_secondary)),
+        };
         return;
     };
 
@@ -37,10 +40,16 @@ pub(crate) fn render(app: &mut KitsuneApp, ui: &mut egui::Ui, palette: &Palette)
             } else {
                 ui.label(egui::RichText::new(t!("status.finish_login")).color(palette.text_secondary));
                 ui.hyperlink(&status.auth_url);
-                if ui.button(t!("status.open_in_browser")).clicked() {
+            }
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if !status.auth_url.is_empty() && ui.button(t!("status.open_in_browser")).clicked() {
                     let _ = open::that(&status.auth_url);
                 }
-            }
+                if app.login.is_some() && ui.button(t!("status.cancel_login")).clicked() {
+                    app.cancel_login();
+                }
+            });
         }
 
         if !status.self_.id.is_empty() {

@@ -41,6 +41,8 @@ status:
   waiting_auth_url: "Waiting for an authentication URL..."
   finish_login: "Finish logging in:"
   open_in_browser: "Open in browser"
+  cancel_login: "Cancel"
+  couldnt_read_status: "Couldn't read the Tailscale status: %{error}"
   log_out: "Log out"
   admin_console: "Admin console"
   health_warnings: "Health warnings"
@@ -80,6 +82,7 @@ accounts:
   switch: "Switch"
   log_in: "Log in"
   remove: "Remove"
+  add: "Add account"
 
 tools:
   ping_title: "Ping"
@@ -126,6 +129,7 @@ errors:
   couldnt_log_out: "Couldn't log out"
   couldnt_switch_accounts: "Couldn't switch accounts"
   couldnt_remove_account: "Couldn't remove account"
+  couldnt_add_account: "Couldn't add account"
   couldnt_set_exit_node: "Couldn't set exit node"
   couldnt_update_preference: "Couldn't update preference"
   couldnt_grant_permission: "Couldn't grant permission"

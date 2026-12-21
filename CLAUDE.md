@@ -54,6 +54,13 @@ Serializing through one worker thread avoids firing overlapping/contradictory
 `tailscale` calls (e.g. two `set` calls racing) and keeps the UI thread from
 ever blocking on a subprocess.
 
+The one exception is interactive login (`tailscale login` for "Add account",
+and `tailscale up` when the current profile needs login): those block until
+the user finishes signing in in the browser, possibly forever, so they run
+as a killable child process (`tailscale::Interactive`) on their own thread,
+tracked as `KitsuneApp::login`, and report back via `Event::LoginDone`. The
+auth URL is opened once it shows up in the polled status.
+
 `KitsuneApp` (`app.rs`) is the single source of truth threaded through as
 `&mut`; there's no separate view-model layer.
 
@@ -302,6 +309,13 @@ Non-obvious bugs and constraints that have already been hit once. Each one
 has a `// !`-marked comment at its actual call site — this section is the
 narrative version, for orientation before you go looking.
 
+- **`tailscale status --json` sends explicit `null`s, not just missing
+  keys.** A half-known peer (seen right after adding a new account) arrives
+  with `"ID": ""` and `"TailscaleIPs": null`; `#[serde(default)]` alone
+  doesn't cover `null`, and one such field failed the *whole* status parse,
+  leaving the app stuck on "Loading status..." while actually connected.
+  List/map fields use `deserialize_with = "null_as_default"`, and
+  `peers_sorted` drops peers with an empty `ID`.
 - **The Phosphor font family must stay separate.** `widgets/icon.rs`'s
   glyphs are registered under their own dedicated family,
   `theme::family_phosphor()` — deliberately *not* merged as a fallback into

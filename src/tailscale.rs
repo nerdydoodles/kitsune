@@ -1,11 +1,13 @@
 use std::collections::HashMap;
-use std::process::Command;
+use std::io::Read;
+use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::Sender;
 use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 use rust_i18n::t;
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 
 const BIN: &str = "tailscale";
 
@@ -68,6 +70,17 @@ fn run(args: &[&str]) -> Result<String> {
     }
 }
 
+// ! `#[serde(default)]` only covers a missing key; tailscaled also sends
+// explicit `null`s (e.g. a half-known peer's `"TailscaleIPs": null`), and a
+// single one would otherwise fail the whole `status --json` parse.
+fn null_as_default<'de, D, T>(deserializer: D) -> std::result::Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct Status {
     #[serde(rename = "Version")]
@@ -76,15 +89,15 @@ pub struct Status {
     pub backend_state: String,
     #[serde(rename = "AuthURL")]
     pub auth_url: String,
-    #[serde(rename = "TailscaleIPs")]
+    #[serde(rename = "TailscaleIPs", default, deserialize_with = "null_as_default")]
     pub tailscale_ips: Vec<String>,
     #[serde(rename = "Self")]
     pub self_: PeerStatus,
-    #[serde(rename = "Health")]
+    #[serde(rename = "Health", default, deserialize_with = "null_as_default")]
     pub health: Vec<String>,
     #[serde(rename = "CurrentTailnet")]
     pub current_tailnet: Option<Tailnet>,
-    #[serde(rename = "Peer", default)]
+    #[serde(rename = "Peer", default, deserialize_with = "null_as_default")]
     pub peer: HashMap<String, PeerStatus>,
 }
 
@@ -109,7 +122,7 @@ impl Status {
     }
 
     pub fn peers_sorted(&self) -> Vec<&PeerStatus> {
-        let mut peers: Vec<&PeerStatus> = self.peer.values().collect();
+        let mut peers: Vec<&PeerStatus> = self.peer.values().filter(|p| !p.id.is_empty()).collect();
         peers.sort_by_key(|p| p.display_name().to_lowercase());
         peers
     }
@@ -142,7 +155,7 @@ pub struct PeerStatus {
     pub dns_name: String,
     #[serde(rename = "OS")]
     pub os: String,
-    #[serde(rename = "TailscaleIPs", default)]
+    #[serde(rename = "TailscaleIPs", default, deserialize_with = "null_as_default")]
     pub tailscale_ips: Vec<String>,
     #[serde(rename = "Online", default)]
     pub online: bool,
@@ -230,6 +243,53 @@ pub fn down() -> Result<()> {
 pub fn logout() -> Result<()> {
     run(&["logout"])?;
     Ok(())
+}
+
+// ! `tailscale login` and `tailscale up` (when the profile needs login) block
+// until the user finishes signing in in the browser -- possibly forever.
+// They run as a child process outside the serial worker thread so they can't
+// stall every other command, and stay killable so the user can back out.
+pub struct Interactive {
+    command: String,
+    child: Mutex<Child>,
+}
+
+impl Interactive {
+    pub fn spawn(args: &[&str]) -> Result<Self> {
+        let command = format!("tailscale {}", args.join(" "));
+        let child = host_command(BIN)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .with_context(|| format!("failed to execute `{command}`"))?;
+        Ok(Self { command, child: Mutex::new(child) })
+    }
+
+    pub fn cancel(&self) {
+        let _ = self.child.lock().unwrap().kill();
+    }
+
+    pub fn wait(&self) -> Result<()> {
+        let status = loop {
+            if let Some(status) = self.child.lock().unwrap().try_wait()? {
+                break status;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        };
+        let mut stderr = String::new();
+        if let Some(mut pipe) = self.child.lock().unwrap().stderr.take() {
+            let _ = pipe.read_to_string(&mut stderr);
+        }
+        log_command(self.command.clone(), status.success(), stderr.clone());
+        if status.success() {
+            Ok(())
+        } else {
+            let msg = stderr.trim();
+            bail!("{}", if msg.is_empty() { status.to_string() } else { msg.to_owned() });
+        }
+    }
 }
 
 pub fn set_bool_pref(flag: &str, value: bool) -> Result<()> {
@@ -346,6 +406,23 @@ mod tests {
         status.peer.insert("1".into(), peer("router", "router.ts.net.", &[], true, true, false));
 
         assert!(status.active_exit_node().is_none());
+    }
+
+    #[test]
+    fn status_parses_null_lists_and_hides_peers_without_an_id() {
+        let json = r#"{
+            "Version": "1.0", "BackendState": "Running", "AuthURL": "",
+            "TailscaleIPs": null, "Health": null, "CurrentTailnet": null,
+            "Self": {"ID": "self", "HostName": "me", "DNSName": "", "OS": "linux", "TailscaleIPs": null},
+            "Peer": {
+                "nodekey:ghost": {"ID": "", "HostName": "", "DNSName": "", "OS": "", "TailscaleIPs": null},
+                "nodekey:real": {"ID": "n1", "HostName": "real", "DNSName": "real.ts.net.", "OS": "linux", "TailscaleIPs": ["100.64.0.9"]}
+            }
+        }"#;
+        let status: Status = serde_json::from_str(json).expect("null lists must not fail the parse");
+        assert!(status.tailscale_ips.is_empty());
+        let names: Vec<&str> = status.peers_sorted().iter().map(|p| p.display_name()).collect();
+        assert_eq!(names, vec!["real"]);
     }
 
     #[test]
