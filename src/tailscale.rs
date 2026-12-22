@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::{Path, PathBuf};
@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 use rust_i18n::t;
+use serde::de::IgnoredAny;
 use serde::{Deserialize, Deserializer};
 
 const BIN: &str = "tailscale";
@@ -217,6 +218,11 @@ impl Status {
     pub fn active_exit_node(&self) -> Option<&PeerStatus> {
         self.peer.values().find(|p| p.exit_node)
     }
+}
+
+pub fn pinned_first<'a>(mut peers: Vec<&'a PeerStatus>, pinned: &HashSet<String>) -> Vec<&'a PeerStatus> {
+    peers.sort_by_key(|p| !pinned.contains(&p.id));
+    peers
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -791,6 +797,13 @@ pub fn down() -> Result<()> {
     Ok(())
 }
 
+const QUIT_DOWN_TIMEOUT: Duration = Duration::from_secs(5);
+
+pub fn down_before_quit() -> Result<()> {
+    run_with_timeout(&["down"], QUIT_DOWN_TIMEOUT)?;
+    Ok(())
+}
+
 pub fn logout() -> Result<()> {
     run_with_timeout(&["logout"], CONNECTION_TIMEOUT)?;
     Ok(())
@@ -947,6 +960,139 @@ fn parse_received_file(line: &str) -> Option<String> {
     };
     let written_name = Path::new(&written_path).file_name().map(|n| n.to_string_lossy().into_owned());
     Some(written_name.unwrap_or_else(|| sent_name.to_owned()))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Refresh {
+    Status,
+    All,
+}
+
+// ! The IPN bus is only used as a "something changed" signal; `status
+// --json` stays the source of truth. A field set to `null` (older daemons
+// print every key) counts as absent, and keys not listed here (`Engine`,
+// `Version`, `IncomingFiles` progress, ...) don't trigger a refresh.
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct IpnNotify {
+    state: Option<IgnoredAny>,
+    prefs: Option<IgnoredAny>,
+    login_finished: Option<IgnoredAny>,
+    net_map: Option<IgnoredAny>,
+    self_change: Option<IgnoredAny>,
+    peers_changed: Option<IgnoredAny>,
+    peers_removed: Option<IgnoredAny>,
+    peer_changed_patch: Option<IgnoredAny>,
+    health: Option<IgnoredAny>,
+    err_message: Option<IgnoredAny>,
+    #[serde(rename = "BrowseToURL")]
+    browse_to_url: Option<IgnoredAny>,
+}
+
+impl IpnNotify {
+    fn refresh(&self) -> Option<Refresh> {
+        if self.state.is_some() || self.prefs.is_some() || self.login_finished.is_some() {
+            return Some(Refresh::All);
+        }
+        [
+            &self.net_map,
+            &self.self_change,
+            &self.peers_changed,
+            &self.peers_removed,
+            &self.peer_changed_patch,
+            &self.health,
+            &self.err_message,
+            &self.browse_to_url,
+        ]
+        .iter()
+        .any(|field| field.is_some())
+        .then_some(Refresh::Status)
+    }
+}
+
+// ! `tailscale debug watch-ipn` is an unstable debug subcommand that streams
+// IPN bus notifications for as long as tailscaled is up. It always masks out
+// the full netmap; `--initial` makes the daemon send its current state right
+// away, which is both the "it works" signal (`is_connected`) and a catch-up
+// refresh after a daemon restart. Its output is pretty-printed JSON objects
+// back to back, not one per line, hence the streaming deserializer.
+pub struct IpnWatcher {
+    child: Mutex<Child>,
+    connected: Arc<AtomicBool>,
+    exited: Arc<AtomicBool>,
+    stopping: Arc<AtomicBool>,
+}
+
+impl IpnWatcher {
+    pub fn spawn(on_change: impl Fn(Refresh) + Send + 'static) -> Result<Self> {
+        let args = ["debug", "watch-ipn", "--initial"];
+        let command = format!("tailscale {}", args.join(" "));
+        let mut child = host_command(BIN)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .with_context(|| format!("failed to execute `{command}`"))
+            .inspect_err(|e| log_command(command.clone(), false, e.to_string()))?;
+
+        let stdout = child.stdout.take();
+        let stderr_reader = read_pipe_in_background(child.stderr.take());
+        let connected = Arc::new(AtomicBool::new(false));
+        let exited = Arc::new(AtomicBool::new(false));
+        let stopping = Arc::new(AtomicBool::new(false));
+        let watcher = Self {
+            child: Mutex::new(child),
+            connected: connected.clone(),
+            exited: exited.clone(),
+            stopping: stopping.clone(),
+        };
+
+        std::thread::spawn(move || {
+            let mut parse_error = String::new();
+            if let Some(stdout) = stdout {
+                for notify in serde_json::Deserializer::from_reader(BufReader::new(stdout)).into_iter::<IpnNotify>() {
+                    match notify {
+                        Ok(notify) => {
+                            connected.store(true, Ordering::SeqCst);
+                            if let Some(refresh) = notify.refresh() {
+                                on_change(refresh);
+                            }
+                        }
+                        Err(e) => {
+                            parse_error = format!("{e}\n");
+                            break;
+                        }
+                    }
+                }
+            }
+            exited.store(true, Ordering::SeqCst);
+            if !stopping.load(Ordering::SeqCst) {
+                let stderr = if parse_error.is_empty() {
+                    String::from_utf8_lossy(&stderr_reader.join().unwrap_or_default()).into_owned()
+                } else {
+                    String::new()
+                };
+                log_command(command, false, format!("{parse_error}{stderr}"));
+            }
+        });
+        Ok(watcher)
+    }
+
+    pub fn is_connected(&self) -> bool {
+        self.connected.load(Ordering::SeqCst)
+    }
+
+    pub fn has_exited(&self) -> bool {
+        self.exited.load(Ordering::SeqCst)
+    }
+
+    pub fn stop(&self) {
+        self.stopping.store(true, Ordering::SeqCst);
+        let mut child = self.child.lock().unwrap();
+        let _ = child.kill();
+        let _ = child.wait();
+    }
 }
 
 pub fn set_bool_pref(flag: &str, value: bool) -> Result<()> {
@@ -1269,6 +1415,489 @@ pub fn grant_operator_permission() -> Result<()> {
     pkexec(&[BIN, "set", &format!("--operator={user}")])
 }
 
+pub enum Availability<T> {
+    Available(T),
+    Unsupported,
+}
+
+// ! An older `tailscale` (or one built with a feature omitted) rejects a
+// newer subcommand or flag outright; that's "not available here", not a
+// failure worth an error message.
+fn is_unsupported_command(message: &str) -> bool {
+    message.contains("unknown subcommand") || message.contains("flag provided but not defined")
+}
+
+fn run_if_supported(args: &[&str]) -> Result<Availability<String>> {
+    match run(args) {
+        Ok(out) => Ok(Availability::Available(out)),
+        Err(e) if is_unsupported_command(&e.to_string()) => Ok(Availability::Unsupported),
+        Err(e) => Err(e),
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct LockKey {
+    #[serde(rename = "Public", alias = "Key", default)]
+    pub public: String,
+    #[serde(rename = "Votes", default)]
+    pub votes: u64,
+    #[serde(rename = "Meta", alias = "Metadata", default, deserialize_with = "null_as_default")]
+    meta: HashMap<String, String>,
+}
+
+impl LockKey {
+    pub fn is_pre_auth_key(&self) -> bool {
+        self.meta.get("purpose").is_some_and(|p| p == "pre-auth key")
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct LockStatus {
+    #[serde(rename = "Enabled", default)]
+    pub enabled: bool,
+    #[serde(rename = "PublicKey", default, deserialize_with = "null_as_default")]
+    pub public_key: String,
+    #[serde(rename = "NodeKey", default, deserialize_with = "null_as_default")]
+    node_key: String,
+    #[serde(rename = "NodeKeySigned", default)]
+    node_key_signed: bool,
+    #[serde(rename = "TrustedKeys", default, deserialize_with = "null_as_default")]
+    pub trusted_keys: Vec<LockKey>,
+}
+
+impl LockStatus {
+    pub fn knows_signing_state(&self) -> bool {
+        self.enabled && !self.node_key.is_empty() && !self.public_key.is_empty()
+    }
+
+    pub fn is_locked_out(&self) -> bool {
+        self.knows_signing_state() && !self.node_key_signed
+    }
+
+    pub fn sign_command(&self) -> String {
+        format!("tailscale lock sign {} {}", self.node_key, self.public_key)
+    }
+}
+
+fn parse_lock_status(out: &str) -> Result<LockStatus> {
+    serde_json::from_str(out).context("failed to parse `tailscale lock status --json`")
+}
+
+pub fn lock_status() -> Result<Availability<LockStatus>> {
+    match run_if_supported(&["lock", "status", "--json"])? {
+        Availability::Available(out) => Ok(Availability::Available(parse_lock_status(&out)?)),
+        Availability::Unsupported => Ok(Availability::Unsupported),
+    }
+}
+
+pub fn abbreviate_key(key: &str) -> String {
+    let (prefix, hex) = key.split_once(':').unwrap_or(("", key));
+    if hex.chars().count() <= 16 {
+        return key.to_owned();
+    }
+    let head: String = hex.chars().take(8).collect();
+    let tail: String = hex.chars().skip(hex.chars().count() - 6).collect();
+    let prefix = if prefix.is_empty() { String::new() } else { format!("{prefix}:") };
+    format!("{prefix}{head}…{tail}")
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct Service {
+    #[serde(rename = "Name", default)]
+    name: String,
+    #[serde(rename = "DisplayName", default, deserialize_with = "null_as_default")]
+    display_name: String,
+    #[serde(rename = "Hostname", default, deserialize_with = "null_as_default")]
+    pub hostname: String,
+    #[serde(rename = "Addrs", default, deserialize_with = "null_as_default")]
+    pub addrs: Vec<String>,
+    #[serde(rename = "Ports", default, deserialize_with = "null_as_default")]
+    pub ports: Vec<String>,
+}
+
+impl Service {
+    pub fn display_name(&self) -> &str {
+        if !self.display_name.is_empty() {
+            &self.display_name
+        } else {
+            self.name.strip_prefix("svc:").unwrap_or(&self.name)
+        }
+    }
+}
+
+fn parse_services(out: &str) -> Result<Vec<Service>> {
+    let services: Option<Vec<Service>> =
+        serde_json::from_str(out).context("failed to parse `tailscale service list --json`")?;
+    Ok(services.unwrap_or_default())
+}
+
+pub const SERVICES_MIN_VERSION: &str = "1.102";
+
+pub fn list_services() -> Result<Availability<Vec<Service>>> {
+    match run_if_supported(&["service", "list", "--json"])? {
+        Availability::Available(out) => Ok(Availability::Available(parse_services(&out)?)),
+        Availability::Unsupported => Ok(Availability::Unsupported),
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+struct PolicyOrigin {
+    #[serde(rename = "Name", default)]
+    name: String,
+    #[serde(rename = "Scope", default)]
+    scope: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+struct RawPolicyItem {
+    #[serde(rename = "Value", default)]
+    value: Option<serde_json::Value>,
+    #[serde(rename = "Error", default)]
+    error: Option<String>,
+    #[serde(rename = "Origin", default)]
+    origin: Option<PolicyOrigin>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+struct PolicySnapshot {
+    #[serde(rename = "Settings", default, deserialize_with = "null_as_default")]
+    settings: BTreeMap<String, RawPolicyItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PolicySetting {
+    pub name: String,
+    pub value: Result<String, String>,
+    pub origin: String,
+}
+
+fn policy_value_text(value: &serde_json::Value) -> String {
+    match value {
+        serde_json::Value::String(s) => s.clone(),
+        serde_json::Value::Array(items) => {
+            items.iter().map(policy_value_text).collect::<Vec<_>>().join(", ")
+        }
+        serde_json::Value::Null => String::new(),
+        other => other.to_string(),
+    }
+}
+
+// ! Mirrors `tailscale syspolicy list`'s own table: an origin prints as
+// "Name (Scope)", or just the scope when the source has no name.
+fn policy_origin_text(origin: Option<&PolicyOrigin>) -> String {
+    match origin {
+        Some(o) if !o.name.is_empty() && !o.scope.is_empty() => format!("{} ({})", o.name, o.scope),
+        Some(o) if !o.name.is_empty() => o.name.clone(),
+        Some(o) => o.scope.clone(),
+        None => String::new(),
+    }
+}
+
+fn parse_policies(out: &str) -> Result<Vec<PolicySetting>> {
+    let snapshot: Option<PolicySnapshot> =
+        serde_json::from_str(out).context("failed to parse `tailscale syspolicy list --json`")?;
+    Ok(snapshot
+        .unwrap_or_default()
+        .settings
+        .into_iter()
+        .map(|(name, item)| PolicySetting {
+            name,
+            value: match item.error.filter(|e| !e.is_empty()) {
+                Some(error) => Err(error),
+                None => Ok(item.value.as_ref().map(policy_value_text).unwrap_or_default()),
+            },
+            origin: policy_origin_text(item.origin.as_ref()),
+        })
+        .collect())
+}
+
+pub const SYSPOLICY_MIN_VERSION: &str = "1.78";
+
+pub fn list_policies() -> Result<Availability<Vec<PolicySetting>>> {
+    match run_if_supported(&["syspolicy", "list", "--json"])? {
+        Availability::Available(out) => Ok(Availability::Available(parse_policies(&out)?)),
+        Availability::Unsupported => Ok(Availability::Unsupported),
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServeProtocol {
+    Https,
+    Http,
+    Tcp,
+}
+
+impl ServeProtocol {
+    pub const ALL: [ServeProtocol; 3] = [ServeProtocol::Https, ServeProtocol::Http, ServeProtocol::Tcp];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ServeProtocol::Https => "HTTPS",
+            ServeProtocol::Http => "HTTP",
+            ServeProtocol::Tcp => "TCP",
+        }
+    }
+
+    fn flag(self) -> &'static str {
+        match self {
+            ServeProtocol::Https => "https",
+            ServeProtocol::Http => "http",
+            ServeProtocol::Tcp => "tcp",
+        }
+    }
+
+    pub fn default_serve_port(self) -> Option<u16> {
+        match self {
+            ServeProtocol::Https => Some(443),
+            ServeProtocol::Http => Some(80),
+            ServeProtocol::Tcp => None,
+        }
+    }
+
+    // ! `tailscale funnel` has no `--http` flag: Funnel is HTTPS or TCP only.
+    pub fn supports_funnel(self) -> bool {
+        self != ServeProtocol::Http
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct ServeConfig {
+    #[serde(rename = "TCP", default, deserialize_with = "null_as_default")]
+    tcp: BTreeMap<u16, TcpPortHandler>,
+    #[serde(rename = "Web", default, deserialize_with = "null_as_default")]
+    web: BTreeMap<String, WebServerConfig>,
+    #[serde(rename = "AllowFunnel", default, deserialize_with = "null_as_default")]
+    allow_funnel: BTreeMap<String, bool>,
+    #[serde(rename = "Foreground", default, deserialize_with = "null_as_default")]
+    foreground: BTreeMap<String, ServeConfig>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct TcpPortHandler {
+    #[serde(rename = "HTTP", default)]
+    http: bool,
+    #[serde(rename = "TCPForward", default)]
+    tcp_forward: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct WebServerConfig {
+    #[serde(rename = "Handlers", default, deserialize_with = "null_as_default")]
+    handlers: BTreeMap<String, HttpHandler>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct HttpHandler {
+    #[serde(rename = "Path", default)]
+    path: String,
+    #[serde(rename = "Proxy", default)]
+    proxy: String,
+    #[serde(rename = "Text", default)]
+    text: String,
+    #[serde(rename = "Redirect", default)]
+    redirect: String,
+}
+
+impl HttpHandler {
+    fn target(&self) -> String {
+        [&self.proxy, &self.path, &self.redirect]
+            .into_iter()
+            .find(|v| !v.is_empty())
+            .cloned()
+            .unwrap_or_else(|| format!("\"{}\"", self.text))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServeEntry {
+    pub protocol: ServeProtocol,
+    pub port: u16,
+    pub mount: Option<String>,
+    pub url: String,
+    pub target: String,
+    pub funnel: bool,
+    pub foreground: bool,
+}
+
+impl ServeEntry {
+    pub fn is_web(&self) -> bool {
+        self.mount.is_some()
+    }
+
+    // ! Always `serve ... off`, even for a Funnel entry: removing a web
+    // handler also drops its Funnel flag, while `funnel ... off` first checks
+    // the node may still use Funnel and fails if that attribute was revoked.
+    fn off_args(&self) -> Vec<String> {
+        let mut args = vec!["serve".to_owned(), "--yes".to_owned(), format!("--{}={}", self.protocol.flag(), self.port)];
+        if let Some(mount) = &self.mount {
+            args.push(format!("--set-path={mount}"));
+        }
+        args.push("off".to_owned());
+        args
+    }
+}
+
+fn host_port(hp: &str) -> Option<(&str, u16)> {
+    let (host, port) = hp.rsplit_once(':')?;
+    Some((host, port.parse().ok()?))
+}
+
+fn serve_entries(config: &ServeConfig, self_dns: &str, inherited_funnel: &BTreeMap<String, bool>, foreground: bool) -> Vec<ServeEntry> {
+    let funnel_on = |hp: &str| config.allow_funnel.get(hp).or_else(|| inherited_funnel.get(hp)).copied().unwrap_or(false);
+    let mut entries = Vec::new();
+    for (hp, web) in &config.web {
+        let Some((host, port)) = host_port(hp) else { continue };
+        let protocol = if config.tcp.get(&port).is_some_and(|h| h.http) { ServeProtocol::Http } else { ServeProtocol::Https };
+        let port_part = if protocol.default_serve_port() == Some(port) { String::new() } else { format!(":{port}") };
+        for (mount, handler) in &web.handlers {
+            entries.push(ServeEntry {
+                protocol,
+                port,
+                mount: Some(mount.clone()),
+                url: format!("{}://{host}{port_part}{mount}", protocol.flag()),
+                target: handler.target(),
+                funnel: funnel_on(hp),
+                foreground,
+            });
+        }
+    }
+    for (port, handler) in config.tcp.iter().filter(|(_, h)| !h.tcp_forward.is_empty()) {
+        entries.push(ServeEntry {
+            protocol: ServeProtocol::Tcp,
+            port: *port,
+            mount: None,
+            url: format!("tcp://{self_dns}:{port}"),
+            target: handler.tcp_forward.clone(),
+            funnel: funnel_on(&format!("{self_dns}:{port}")),
+            foreground,
+        });
+    }
+    for nested in config.foreground.values() {
+        entries.extend(serve_entries(nested, self_dns, &config.allow_funnel, true));
+    }
+    entries
+}
+
+// ! `serve status --json` and `funnel status --json` print the very same
+// `ipn.ServeConfig` (one shared `runServeStatus` upstream), so one call
+// covers both. It's `{}` when nothing is served and `null` on some versions.
+fn parse_serve_status(out: &str, self_dns: &str) -> serde_json::Result<Vec<ServeEntry>> {
+    let config: Option<ServeConfig> = serde_json::from_str(out)?;
+    let mut entries = config.map(|c| serve_entries(&c, self_dns, &BTreeMap::new(), false)).unwrap_or_default();
+    entries.sort_by(|a, b| (a.port, &a.mount, a.foreground).cmp(&(b.port, &b.mount, b.foreground)));
+    Ok(entries)
+}
+
+pub fn serve_status(self_dns: &str) -> Result<Vec<ServeEntry>> {
+    let out = run(&["serve", "status", "--json"])?;
+    parse_serve_status(&out, self_dns).context("failed to parse `tailscale serve status --json`")
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServeRequest {
+    pub protocol: ServeProtocol,
+    pub local_port: u16,
+    pub serve_port: u16,
+    pub funnel: bool,
+}
+
+impl ServeRequest {
+    fn args(&self) -> Vec<String> {
+        vec![
+            if self.funnel { "funnel" } else { "serve" }.to_owned(),
+            "--bg".to_owned(),
+            "--yes".to_owned(),
+            format!("--{}={}", self.protocol.flag(), self.serve_port),
+            self.local_port.to_string(),
+        ]
+    }
+}
+
+pub fn parse_port(input: &str) -> Option<u16> {
+    input.trim().parse().ok().filter(|p| *p != 0)
+}
+
+// ! When HTTPS certificates aren't enabled for the tailnet yet, `serve`
+// prints an enablement link and exits 0 without changing anything; only a
+// real change prints one of these headings.
+fn serve_output_succeeded(out: &str) -> bool {
+    out.contains("Available within your tailnet:") || out.contains("Available on the internet:")
+}
+
+pub fn serve(request: &ServeRequest) -> Result<()> {
+    let args = request.args();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let out = run_with_timeout(&args, Duration::from_secs(30))?;
+    if !serve_output_succeeded(&out) {
+        bail!("{}", out.trim());
+    }
+    Ok(())
+}
+
+pub fn stop_serve(entry: &ServeEntry) -> Result<()> {
+    let args = entry.off_args();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    run(&args)?;
+    Ok(())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DriveShare {
+    pub name: String,
+    pub path: String,
+}
+
+// ! `drive list` has no `--json`. Upstream prints `%-Ns    %-Ms    %s` with
+// N/M the longest name/path (header row, then a row of dashes of exactly
+// those widths), so columns are cut at the dash row's widths -- names and
+// paths can both contain spaces. Go pads by rune, hence the char indexing.
+fn parse_drive_list(out: &str) -> Vec<DriveShare> {
+    let mut lines = out.lines().skip_while(|l| !l.trim_start().starts_with('-'));
+    let Some(dashes) = lines.next() else { return Vec::new() };
+    let widths: Vec<usize> = dashes.split("    ").map(|d| d.trim().chars().count()).collect();
+    let (Some(&name_width), Some(&path_width)) = (widths.first(), widths.get(1)) else { return Vec::new() };
+    lines
+        .filter_map(|line| {
+            let chars: Vec<char> = line.chars().collect();
+            let column = |start: usize, width: usize| -> String {
+                chars.iter().skip(start).take(width).collect::<String>().trim().to_owned()
+            };
+            let name = column(0, name_width);
+            let path = column(name_width + 4, path_width);
+            (!name.is_empty()).then_some(DriveShare { name, path })
+        })
+        .collect()
+}
+
+pub fn drive_list() -> Result<Vec<DriveShare>> {
+    Ok(parse_drive_list(&run(&["drive", "list"])?))
+}
+
+// ! Mirrors upstream's `drive.NormalizeShareName`: lowercased and trimmed,
+// then only a-z, 0-9, `_`, `(`, `)` and spaces.
+pub fn normalize_share_name(name: &str) -> Option<String> {
+    let name = name.trim().to_lowercase();
+    let valid = !name.is_empty()
+        && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | ' ' | '(' | ')'));
+    valid.then_some(name)
+}
+
+pub fn drive_share(name: &str, path: &Path) -> Result<()> {
+    let path = path.to_string_lossy();
+    run(&["drive", "share", "--", name, &path])?;
+    Ok(())
+}
+
+pub fn drive_unshare(name: &str) -> Result<()> {
+    run(&["drive", "unshare", "--", name])?;
+    Ok(())
+}
+
+pub fn is_drive_not_enabled(message: &str) -> bool {
+    let message = message.to_lowercase();
+    message.contains("taildrive sharing not enabled") || message.contains("taildrive not enabled")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1326,6 +1955,21 @@ mod tests {
 
         let names: Vec<&str> = status.peers_sorted().iter().map(|p| p.display_name()).collect();
         assert_eq!(names, vec!["alpha", "Beta", "Zebra"]);
+    }
+
+    #[test]
+    fn pinned_first_moves_pinned_peers_up_and_keeps_order_otherwise() {
+        let mut status = Status::default();
+        for name in ["alpha", "beta", "gamma", "delta"] {
+            status.peer.insert(name.into(), peer(name, &format!("{name}.ts.net."), &[], true, false, false));
+        }
+        let pinned: HashSet<String> = ["gamma".to_owned(), "beta".to_owned(), "gone".to_owned()].into();
+
+        let names: Vec<&str> = pinned_first(status.peers_sorted(), &pinned).iter().map(|p| p.display_name()).collect();
+        assert_eq!(names, vec!["beta", "gamma", "alpha", "delta"]);
+
+        let names: Vec<&str> = pinned_first(status.peers_sorted(), &HashSet::new()).iter().map(|p| p.display_name()).collect();
+        assert_eq!(names, vec!["alpha", "beta", "delta", "gamma"]);
     }
 
     #[test]
@@ -1636,6 +2280,55 @@ mod tests {
         assert_eq!(parse_received_file("moved 1/1 files"), None);
     }
 
+    fn notify_refresh(json: &str) -> Option<Refresh> {
+        serde_json::from_str::<IpnNotify>(json).unwrap().refresh()
+    }
+
+    #[test]
+    fn state_prefs_and_login_notifications_refresh_everything() {
+        assert_eq!(notify_refresh(r#"{"State": 6}"#), Some(Refresh::All));
+        assert_eq!(notify_refresh(r#"{"Prefs": {"WantRunning": false}}"#), Some(Refresh::All));
+        assert_eq!(notify_refresh(r#"{"LoginFinished": {}}"#), Some(Refresh::All));
+        assert_eq!(notify_refresh(r#"{"State": 4, "PeersChanged": [{}]}"#), Some(Refresh::All));
+    }
+
+    #[test]
+    fn peer_health_and_url_notifications_refresh_status() {
+        for json in [
+            r#"{"NetMap": {}}"#,
+            r#"{"SelfChange": {"ID": 1}}"#,
+            r#"{"PeersChanged": [{"ID": 1}]}"#,
+            r#"{"PeersRemoved": [1]}"#,
+            r#"{"PeerChangedPatch": [{"NodeID": 1, "Online": true}]}"#,
+            r#"{"Health": {"Warnings": {}}}"#,
+            r#"{"ErrMessage": "boom"}"#,
+            r#"{"BrowseToURL": "https://login.example.com/a/b"}"#,
+        ] {
+            assert_eq!(notify_refresh(json), Some(Refresh::Status), "{json}");
+        }
+    }
+
+    #[test]
+    fn engine_and_null_only_notifications_are_ignored() {
+        assert_eq!(notify_refresh(r#"{"Version": "1.0.0", "SessionID": "abc"}"#), None);
+        assert_eq!(notify_refresh(r#"{"Engine": {"RBytes": 1, "WBytes": 2}}"#), None);
+        assert_eq!(notify_refresh(r#"{"IncomingFiles": [], "PeerState": {}}"#), None);
+        assert_eq!(
+            notify_refresh(r#"{"ErrMessage": null, "State": null, "Prefs": null, "NetMap": null, "BrowseToURL": null}"#),
+            None
+        );
+    }
+
+    #[test]
+    fn pretty_printed_notifications_stream_back_to_back() {
+        let output = "{\n\t\"Version\": \"1.0.0\",\n\t\"State\": 6\n}\n{\n\t\"Engine\": {\n\t\t\"RBytes\": 1\n\t}\n}\n{\"BrowseToURL\": \"https://login.example.com/x\"}\n";
+        let refreshes: Vec<_> = serde_json::Deserializer::from_str(output)
+            .into_iter::<IpnNotify>()
+            .map(|n| n.unwrap().refresh())
+            .collect();
+        assert_eq!(refreshes, [Some(Refresh::All), None, Some(Refresh::Status)]);
+    }
+
     #[test]
     fn only_available_taildrop_targets_can_receive_files() {
         let mut p = peer("phone", "phone.ts.net.", &["100.64.0.3"], true, false, false);
@@ -1877,5 +2570,264 @@ mod tests {
         assert!(!is_valid_dns_query_name(""));
         assert!(!is_valid_dns_query_name("--json"));
         assert!(!is_valid_dns_query_name("two words"));
+    }
+
+    #[test]
+    fn lock_status_parses_a_disabled_lock() {
+        let lock = parse_lock_status(
+            r#"{"SchemaVersion": "1", "Enabled": false, "PublicKey": "tlpub:aaaa1111bbbb2222cccc3333", "NodeKey": "nodekey:dddd4444"}"#,
+        )
+        .unwrap();
+        assert!(!lock.enabled);
+        assert!(!lock.knows_signing_state());
+        assert!(!lock.is_locked_out());
+        assert_eq!(lock.public_key, "tlpub:aaaa1111bbbb2222cccc3333");
+        assert!(lock.trusted_keys.is_empty());
+    }
+
+    #[test]
+    fn lock_status_parses_trusted_keys_and_a_locked_out_node() {
+        let out = r#"{"SchemaVersion": "1", "Enabled": true, "PublicKey": "tlpub:0001", "NodeKey": "nodekey:0002",
+            "Head": "AAAA", "NodeKeySigned": false, "NodeKeySignature": null,
+            "TrustedKeys": [
+                {"Kind": "25519", "Votes": 1, "Public": "tlpub:0003"},
+                {"Kind": "25519", "Votes": 2, "Public": "tlpub:0004", "Meta": {"purpose": "pre-auth key", "authkey_stableid": "kExample"}}
+            ],
+            "VisiblePeers": null, "FilteredPeers": null, "State": 7}"#;
+        let lock = parse_lock_status(out).unwrap();
+        assert!(lock.enabled);
+        assert!(lock.is_locked_out());
+        assert_eq!(lock.sign_command(), "tailscale lock sign nodekey:0002 tlpub:0001");
+        assert_eq!(lock.trusted_keys.len(), 2);
+        assert_eq!(lock.trusted_keys[1].votes, 2);
+        assert!(!lock.trusted_keys[0].is_pre_auth_key());
+        assert!(lock.trusted_keys[1].is_pre_auth_key());
+
+        let signed = parse_lock_status(&out.replace(r#""NodeKeySigned": false"#, r#""NodeKeySigned": true"#)).unwrap();
+        assert!(signed.knows_signing_state());
+        assert!(!signed.is_locked_out());
+    }
+
+    #[test]
+    fn lock_status_tolerates_nulls_missing_fields_and_the_older_key_names() {
+        let lock = parse_lock_status(
+            r#"{"Enabled": true, "PublicKey": null, "NodeKey": null, "TrustedKeys": [{"Key": "tlpub:0005", "Votes": 1, "Metadata": null}]}"#,
+        )
+        .unwrap();
+        assert!(lock.enabled);
+        assert!(!lock.knows_signing_state());
+        assert!(!lock.is_locked_out());
+        assert_eq!(lock.trusted_keys[0].public, "tlpub:0005");
+
+        let empty = parse_lock_status("{}").unwrap();
+        assert!(!empty.enabled);
+        assert!(parse_lock_status("not json").is_err());
+    }
+
+    #[test]
+    fn keys_are_abbreviated_but_keep_their_prefix() {
+        assert_eq!(abbreviate_key("tlpub:0123456789abcdef0123456789abcdef"), "tlpub:01234567…abcdef");
+        assert_eq!(abbreviate_key("tlpub:0123"), "tlpub:0123");
+        assert_eq!(abbreviate_key("0123456789abcdef0123"), "01234567…ef0123");
+        assert_eq!(abbreviate_key(""), "");
+    }
+
+    #[test]
+    fn services_parse_and_fall_back_to_the_name() {
+        let out = r#"[
+            {"Name": "svc:web", "DisplayName": "Web app", "Addrs": ["100.64.0.10", "fd7a:115c:a1e0::a"], "Ports": ["tcp:80", "tcp:443"],
+             "Actions": [{"Type": "http", "Port": 443}], "Hostname": "web.example.ts.net"},
+            {"Name": "svc:db", "Addrs": null, "Ports": null, "Hostname": ""}
+        ]"#;
+        let services = parse_services(out).unwrap();
+        assert_eq!(services.len(), 2);
+        assert_eq!(services[0].display_name(), "Web app");
+        assert_eq!(services[0].hostname, "web.example.ts.net");
+        assert_eq!(services[0].addrs, ["100.64.0.10", "fd7a:115c:a1e0::a"]);
+        assert_eq!(services[0].ports, ["tcp:80", "tcp:443"]);
+        assert_eq!(services[1].display_name(), "db");
+        assert!(services[1].addrs.is_empty() && services[1].ports.is_empty());
+
+        assert!(parse_services("[]").unwrap().is_empty());
+        assert!(parse_services("null").unwrap().is_empty());
+        assert!(parse_services("{").is_err());
+    }
+
+    #[test]
+    fn policies_parse_values_errors_and_origins() {
+        let out = r#"{
+            "Summary": {"Scope": "Device"},
+            "Settings": {
+                "ExitNodeID": {"Value": "auto:any", "Origin": {"Name": "Example Policy", "Scope": "Device"}},
+                "AllowedSuggestedExitNodes": {"Value": ["node-a", "node-b"], "Origin": {"Scope": "Device"}},
+                "KeyExpirationNotice": {"Value": 86400},
+                "ManageTailscaleTarget": {"Value": true, "Origin": null},
+                "BrokenSetting": {"Error": "invalid value", "Origin": {"Name": "Example Policy"}}
+            }
+        }"#;
+        let policies = parse_policies(out).unwrap();
+        let get = |name: &str| policies.iter().find(|p| p.name == name).unwrap().clone();
+        assert_eq!(policies.len(), 5);
+        assert_eq!(policies[0].name, "AllowedSuggestedExitNodes");
+        assert_eq!(get("ExitNodeID").value, Ok("auto:any".to_owned()));
+        assert_eq!(get("ExitNodeID").origin, "Example Policy (Device)");
+        assert_eq!(get("AllowedSuggestedExitNodes").value, Ok("node-a, node-b".to_owned()));
+        assert_eq!(get("AllowedSuggestedExitNodes").origin, "Device");
+        assert_eq!(get("KeyExpirationNotice").value, Ok("86400".to_owned()));
+        assert_eq!(get("KeyExpirationNotice").origin, "");
+        assert_eq!(get("ManageTailscaleTarget").value, Ok("true".to_owned()));
+        assert_eq!(get("BrokenSetting").value, Err("invalid value".to_owned()));
+        assert_eq!(get("BrokenSetting").origin, "Example Policy");
+    }
+
+    #[test]
+    fn policies_are_empty_when_none_are_set() {
+        assert!(parse_policies(r#"{"Summary": {"Scope": "Device"}}"#).unwrap().is_empty());
+        assert!(parse_policies(r#"{"Settings": null}"#).unwrap().is_empty());
+        assert!(parse_policies("null").unwrap().is_empty());
+        assert!(parse_policies("[").is_err());
+    }
+
+    #[test]
+    fn unknown_subcommands_and_flags_mean_unsupported() {
+        assert!(is_unsupported_command("tailscale: unknown subcommand: service"));
+        assert!(is_unsupported_command("tailscale syspolicy: unknown subcommand: list"));
+        assert!(is_unsupported_command("flag provided but not defined: -json"));
+        assert!(!is_unsupported_command("Failed to connect to local Tailscale daemon"));
+    }
+
+    const SERVE_STATUS: &str = r#"{
+  "TCP": {
+    "443": { "HTTPS": true },
+    "8080": { "HTTP": true },
+    "2222": { "TCPForward": "127.0.0.1:22" }
+  },
+  "Web": {
+    "demo.example.ts.net:443": {
+      "Handlers": {
+        "/": { "Proxy": "http://127.0.0.1:3000" },
+        "/files/": { "Path": "/srv/files" }
+      }
+    },
+    "demo.example.ts.net:8080": {
+      "Handlers": { "/": { "Text": "hello" } }
+    }
+  },
+  "AllowFunnel": { "demo.example.ts.net:443": true, "demo.example.ts.net:2222": false }
+}"#;
+
+    #[test]
+    fn serve_status_lists_web_and_tcp_entries_with_funnel_state() {
+        let entries = parse_serve_status(SERVE_STATUS, "demo.example.ts.net").unwrap();
+        assert_eq!(entries.len(), 4);
+
+        let root = &entries[0];
+        assert_eq!((root.protocol, root.port, root.mount.as_deref()), (ServeProtocol::Https, 443, Some("/")));
+        assert_eq!(root.url, "https://demo.example.ts.net/");
+        assert_eq!(root.target, "http://127.0.0.1:3000");
+        assert!(root.funnel && !root.foreground);
+
+        let files = &entries[1];
+        assert_eq!(files.url, "https://demo.example.ts.net/files/");
+        assert_eq!(files.target, "/srv/files");
+        assert!(files.funnel);
+
+        let tcp = &entries[2];
+        assert_eq!((tcp.protocol, tcp.port, tcp.mount.as_deref()), (ServeProtocol::Tcp, 2222, None));
+        assert_eq!(tcp.url, "tcp://demo.example.ts.net:2222");
+        assert_eq!(tcp.target, "127.0.0.1:22");
+        assert!(!tcp.funnel && !tcp.is_web());
+
+        let text = &entries[3];
+        assert_eq!((text.protocol, text.port), (ServeProtocol::Http, 8080));
+        assert_eq!(text.url, "http://demo.example.ts.net:8080/");
+        assert_eq!(text.target, "\"hello\"");
+        assert!(!text.funnel);
+    }
+
+    #[test]
+    fn serve_status_handles_empty_null_and_foreground_configs() {
+        assert!(parse_serve_status("{}", "demo.example.ts.net").unwrap().is_empty());
+        assert!(parse_serve_status("null", "demo.example.ts.net").unwrap().is_empty());
+        assert!(parse_serve_status(r#"{"TCP": null, "Web": null}"#, "demo.example.ts.net").unwrap().is_empty());
+
+        let foreground = r#"{"Foreground": {"session-1": {
+            "TCP": {"443": {"HTTPS": true}},
+            "Web": {"demo.example.ts.net:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:5173"}}}},
+            "AllowFunnel": {"demo.example.ts.net:443": true}
+        }}}"#;
+        let entries = parse_serve_status(foreground, "demo.example.ts.net").unwrap();
+        assert_eq!(entries.len(), 1);
+        assert!(entries[0].foreground && entries[0].funnel);
+        assert_eq!(entries[0].target, "http://127.0.0.1:5173");
+    }
+
+    #[test]
+    fn serve_off_args_match_each_entry() {
+        let entries = parse_serve_status(SERVE_STATUS, "demo.example.ts.net").unwrap();
+        assert_eq!(entries[0].off_args(), ["serve", "--yes", "--https=443", "--set-path=/", "off"]);
+        assert_eq!(entries[1].off_args(), ["serve", "--yes", "--https=443", "--set-path=/files/", "off"]);
+        assert_eq!(entries[2].off_args(), ["serve", "--yes", "--tcp=2222", "off"]);
+        assert_eq!(entries[3].off_args(), ["serve", "--yes", "--http=8080", "--set-path=/", "off"]);
+    }
+
+    #[test]
+    fn serve_request_args_use_background_mode_and_the_right_command() {
+        let tailnet = ServeRequest { protocol: ServeProtocol::Https, local_port: 3000, serve_port: 443, funnel: false };
+        assert_eq!(tailnet.args(), ["serve", "--bg", "--yes", "--https=443", "3000"]);
+        let public = ServeRequest { protocol: ServeProtocol::Tcp, local_port: 5432, serve_port: 10000, funnel: true };
+        assert_eq!(public.args(), ["funnel", "--bg", "--yes", "--tcp=10000", "5432"]);
+        assert!(!ServeProtocol::Http.supports_funnel());
+        assert_eq!(parse_port(" 8080 "), Some(8080));
+        assert_eq!(parse_port("0"), None);
+        assert_eq!(parse_port("70000"), None);
+        assert_eq!(parse_port("http"), None);
+    }
+
+    #[test]
+    fn serve_output_without_an_available_heading_is_not_a_success() {
+        assert!(serve_output_succeeded(
+            "Available within your tailnet:\n\nhttps://demo.example.ts.net/\n|-- proxy http://127.0.0.1:3000\n"
+        ));
+        assert!(serve_output_succeeded("Available on the internet:\n\nhttps://demo.example.ts.net/\n"));
+        assert!(!serve_output_succeeded(
+            "\nServe is not enabled on your tailnet.\nTo enable, visit:\n\n         https://login.tailscale.com/f/serve?node=example\n"
+        ));
+    }
+
+    #[test]
+    fn drive_list_parses_go_padded_columns() {
+        assert!(parse_drive_list("name    path    as\n----    ----    --\n").is_empty());
+        assert!(parse_drive_list("").is_empty());
+
+        let out = "name         path                            as\n---------    ----------------------------    --\ndocs         /home/user/Documents            \nmy photos    /home/user/Fotos de família     \n";
+        assert_eq!(
+            parse_drive_list(out),
+            vec![
+                DriveShare { name: "docs".into(), path: "/home/user/Documents".into() },
+                DriveShare { name: "my photos".into(), path: "/home/user/Fotos de família".into() },
+            ]
+        );
+
+        let spaced = "name    path           as\n----    -----------    ---------\nx       /srv/a    b    otheruser\n";
+        assert_eq!(parse_drive_list(spaced), vec![DriveShare { name: "x".into(), path: "/srv/a    b".into() }]);
+    }
+
+    #[test]
+    fn share_names_follow_upstream_rules() {
+        assert_eq!(normalize_share_name("  My Docs "), Some("my docs".to_owned()));
+        assert_eq!(normalize_share_name("music_(2024)"), Some("music_(2024)".to_owned()));
+        assert_eq!(normalize_share_name("   "), None);
+        assert_eq!(normalize_share_name("a/b"), None);
+        assert_eq!(normalize_share_name("café"), None);
+    }
+
+    #[test]
+    fn drive_not_enabled_matches_the_daemon_error() {
+        assert!(is_drive_not_enabled(
+            "Access denied: taildrive sharing not enabled, please add the attribute \"drive:share\" to this node in your ACLs' \"nodeAttrs\" section"
+        ));
+        assert!(is_drive_not_enabled("Taildrive not enabled"));
+        assert!(!is_drive_not_enabled("Access denied: prefs write access denied"));
     }
 }

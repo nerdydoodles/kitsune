@@ -1,10 +1,10 @@
-use egui::{Align, Color32, Layout, Rounding};
+use egui::Rounding;
 use rust_i18n::t;
 
 use crate::app::{KitsuneApp, ToolRun};
 use crate::tailscale::{self, DnsQueryResult, DnsResolver, DnsStatus, NetcheckReport, ResolvConfOwner};
-use crate::theme::{family_medium, Palette};
-use crate::ui::common::{divider, info_row};
+use crate::theme::Palette;
+use crate::ui::common::{card_title, divider, info_row, marker_row, section_label};
 use crate::widgets;
 
 const LINUX_DNS_HELP_URL: &str = "https://tailscale.com/kb/1188/linux-dns";
@@ -261,27 +261,6 @@ fn list_rows(ui: &mut egui::Ui, palette: &Palette, label: &str, values: &[String
     for (i, value) in values.iter().enumerate() {
         info_row(ui, palette, if i == 0 { label } else { "" }, value);
     }
-}
-
-fn marker_row(ui: &mut egui::Ui, palette: &Palette, label: &str, color: Color32, value: &str) {
-    ui.horizontal(|ui| {
-        ui.label(egui::RichText::new(label).size(12.5).color(palette.text_muted).font(egui::FontId::new(12.5, family_medium())));
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            ui.label(egui::RichText::new(value).size(12.5).color(palette.text_primary));
-            widgets::status_dot(ui, color, 7.0);
-        });
-    });
-    ui.add_space(2.0);
-}
-
-fn card_title(ui: &mut egui::Ui, palette: &Palette, title: &str) {
-    ui.label(egui::RichText::new(title).font(egui::FontId::new(14.0, family_medium())).color(palette.text_primary));
-}
-
-fn section_label(ui: &mut egui::Ui, palette: &Palette, label: &str) {
-    ui.label(egui::RichText::new(label).font(egui::FontId::new(13.0, family_medium())).color(palette.text_primary));
-    ui.add_space(4.0);
 }
 
 fn console(ui: &mut egui::Ui, palette: &Palette, text: &str, min_height: f32) {

@@ -73,6 +73,10 @@ pub(crate) fn render(app: &mut KitsuneApp, ui: &mut egui::Ui, palette: &Palette)
             } else {
                 ui.label(egui::RichText::new(t!("status.finish_login")).color(palette.text_secondary));
                 ui.hyperlink(&status.auth_url);
+                ui.add_space(8.0);
+                ui.label(egui::RichText::new(t!("status.scan_qr")).size(12.5).color(palette.text_secondary));
+                ui.add_space(6.0);
+                widgets::qr_code(ui, &status.auth_url, 4.0);
             }
             ui.add_space(6.0);
             ui.horizontal(|ui| {

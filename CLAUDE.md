@@ -25,7 +25,10 @@ cargo test                    # run the unit test suite
 Unit tests cover pure, UI-independent logic only — `tailscale.rs`'s response
 parsing/sorting/filtering (`Status::peers_sorted`, `exit_node_candidates`,
 `active_exit_node`, `PeerStatus::display_name`, `is_operator_permission_error`,
-...) and `app.rs`'s locale-detection fallback. There's no meaningful way to
+...), `health.rs`'s warning table (one test per literal upstream message),
+the pure decision/diff functions in `notify.rs` and `network.rs`, and
+`app.rs`'s locale-detection fallback. `main.rs` also has a test that scans
+every `t!("...")` key in `src/` and fails if any locale lacks it. There's no meaningful way to
 unit-test the immediate-mode rendering code in `ui/`/`widgets/` — verifying a
 rendering change still means building and actually looking at the app (see
 "Verifying a change" below). `.github/workflows/ci.yml` runs `cargo build`,
@@ -61,13 +64,46 @@ as a killable child process (`tailscale::Interactive`) on their own thread,
 tracked as `KitsuneApp::login`, and report back via `Event::LoginDone`. The
 auth URL is opened once it shows up in the polled status.
 
+The same "supervised child on its own thread" shape is used for the other
+commands that never return: `tailscale::FileReceiver` (`file get --wait
+--loop`, Taildrop receive) and `tailscale::IpnWatcher` (`debug watch-ipn`).
+Each is started only while it's wanted, retried with a backoff if it exits,
+and killed in `on_exit`. `file cp` (sending files) also runs off the worker,
+since a transfer can take minutes and would stall every status poll behind it.
+
+**Refresh model.** `IpnWatcher` streams the daemon's IPN bus notifications;
+relevant ones (state, prefs, peers, health, ...) trigger an immediate,
+debounced `RefreshStatus` (plus prefs/profiles when state or prefs changed).
+While the watcher is healthy the timer poll slows to 20 s as a safety net;
+when it isn't (unsupported CLI, daemon restart, `KITSUNE_NO_WATCH=1`) the app
+falls back to polling every 2 s. Heavier reads (DNS, netcheck, Serve/Drive,
+Tailnet Lock/Services/policies) load on tab open and on Refresh, never on the
+poll.
+
 `KitsuneApp` (`app.rs`) is the single source of truth threaded through as
 `&mut`; there's no separate view-model layer.
 
 ### `tailscale.rs`
 
 Thin wrapper around `tailscale <subcommand> --json` invocations, deserialized
-with `serde`. This is the only module that shells out to `tailscale`.
+with `serde`. This is the only module that shells out to `tailscale`. Every
+call goes through `host_command` (which adds `flatpak-spawn --host` inside
+Flatpak) and `run_with_timeout`; `pkexec(..)` is the one path for commands
+that need root (operator grant, `update`, IP forwarding, starting
+`tailscaled`).
+
+### Other modules
+
+- `health.rs` — maps the daemon's `Health` messages to a `Remedy` (the
+  one-click fix button the Status tab shows) through one prefix table.
+- `notify.rs` — desktop notifications over `org.freedesktop.Notifications`
+  (the zbus `ksni` already pulls in), one toggle per `Category`, fired from
+  diffs between consecutive statuses.
+- `taildrop.rs` — XDG download dir and the zenity/kdialog file pickers.
+- `network.rs` — NetworkManager (`nmcli`) watcher and the pure
+  untrusted/trusted network rule decision.
+- `official_tray.rs` — detects the official `tailscale systray` running
+  alongside Kitsune's own tray.
 
 ### Rendering (`ui/`)
 
@@ -91,7 +127,9 @@ large file:
   `banner`, `info_row`, `divider`, `empty_state`, and `toggle_row` (a labeled
   row with an optional help icon and a caller-drawn control on the right —
   Preferences' CLI-backed toggles and Settings' app-level toggles are both
-  just a `toggle_row` call with a different closure).
+  just a `toggle_row` call with a different closure), plus `card_title`,
+  `section_label`, and `marker_row` (an `info_row` with a status dot before
+  the value), shared by the Tools and Tailnet tabs' read-only cards.
 - `ui/tabs/*.rs` — one file per `Tab` variant, each exposing a `render(app,
   ui, palette)`. Anything used by only one tab (`peer_row`, `selectable_row`,
   `console`, `ip_rows`, the Settings tab's `sponsor_button`, ...) stays
@@ -220,6 +258,15 @@ and add the `(code, display_name)` pair to `SUPPORTED_LOCALES` in `app.rs`.
 
 **Adding a new string:** add the key to *every* locale file, not just
 `en.yml` — a missing key renders as the raw key name, not a silent fallback.
+Mind the nesting: a key indented under the wrong section is just as missing
+(a merge once moved a block of `settings.*` keys under `notifications:`).
+`main.rs`'s `every_translated_key_exists_in_every_locale` test catches both.
+
+**Test fixtures and screenshots use example data only** (`example.com`,
+`100.64.0.x`, `203.0.113.x`, `2001:db8::`, made-up hostnames) — never output
+captured from a real machine. The repo is public; real public IPs, tailnet
+names, hostnames, keys, emails or Wi-Fi names must not land in it, not even
+in a commit that's later fixed.
 
 **Adding a new widget:** decide between a flat re-export
 (`widgets::thing(..)`) and a public submodule (`widgets::thing::Thing`)
@@ -408,6 +455,33 @@ narrative version, for orientation before you go looking.
   rename it back to satisfy that annotation -- it reintroduces the
   `cid-desktopapp-is-not-rdns` validation failure, which actually breaks
   the build.
+- **Every CLI call has a deadline.** `run()` kills the child after 10 s (30 s
+  for up/down/switch/logout/ping/netcheck) and fails with `TimedOut`. Without
+  it a hung `tailscaled` froze the serial worker, and every later action and
+  refresh queued behind it forever.
+- **A stopped daemon is recognized by its error text**
+  (`is_daemon_unreachable`: "failed to connect to local Tailscale daemon" /
+  "failed to connect to local tailscaled"). The Status tab then offers to
+  start it instead of showing a stale status.
+- **Health warnings are plain English text, matched by literal prefix.**
+  `health.rs` keeps the prefixes in one table with a test per message copied
+  from upstream source, so a reworded message fails CI instead of silently
+  losing its fix button. Like `is_operator_permission_error`, these must
+  keep matching regardless of UI locale.
+- **Prefs come from `tailscale get --json`, except the control server.**
+  `get --json` (1.102.1+) uses the `set` flag names as keys; older daemons
+  fall back to `debug prefs` via serde aliases. `get` doesn't report
+  `ControlURL`, so that one field always comes from `debug prefs`.
+- **A bare `tailscale up` keeps the profile's control server, but `up` with
+  any flag resets it** and fails on Headscale accounts with "can't change
+  --login-server without --force-reauth". Every flagged `up` must repeat
+  `Prefs::login_server_arg()`.
+- **`debug watch-ipn` prints pretty-printed JSON objects back to back**, not
+  one per line, so it's read with `serde_json`'s streaming deserializer. It's
+  an unstable `debug` subcommand — polling stays as the fallback.
+- **Editing only a `locales/*.yml` file may not trigger a rebuild.** The
+  strings are embedded at compile time; `touch src/main.rs` before
+  `cargo test`/`cargo run` if a locale change doesn't show up.
 - **Flatpak's sandbox doesn't fit "just shell out to the host's `tailscale`"
   for free.** See "Flatpak" under Release & packaging for how each piece
   (subprocess calls, the tray, autostart, opening URLs) was adapted.
@@ -492,8 +566,8 @@ reflect this policy — it predates it.)
 
 ## Verifying a change
 
-There's no click-automation for this app in this environment (no `xdotool`/
-accessibility driver), so a change that needs navigating to a specific tab
+There's no working click-automation for this app in this environment
+(`xdotool` clicks don't reach the window), so a change that needs navigating to a specific tab
 or triggering a specific state still needs the user to drive it and look.
 But a *visual* check of whatever's already reachable (sidebar, the default
 tab, anything a running instance already shows) doesn't need that: this
@@ -507,6 +581,15 @@ xprop -root _NET_CLIENT_LIST                           # list window ids
 xprop -id <id> WM_CLASS                                # find the one named "kitsune"
 import -window <id> /path/to/scratchpad/check.png       # screenshot just that window
 ```
+
+To see a state your real tailnet doesn't have (daemon stopped, health
+warnings, Mullvad nodes, a pending login, ...) without touching the real
+daemon, put a fake `tailscale` script first on `PATH` that prints canned
+example JSON for the subcommands the app calls, and point `XDG_DATA_HOME`/
+`XDG_CONFIG_HOME` at a scratch folder so the app's saved settings stay
+untouched. To screenshot a tab other than Status, temporarily make the app
+start on it (the `tab:` field in `KitsuneApp::new`) and revert that before
+committing.
 
 Use this before reporting a visual change as done, not instead of launching
 the app — font/rendering bugs in particular (wrong glyph, wrong font

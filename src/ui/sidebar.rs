@@ -1,7 +1,7 @@
 use egui::{vec2, Align, Color32, CursorIcon, Layout, Rounding};
 use rust_i18n::t;
 
-use crate::app::{Action, KitsuneApp, Tab};
+use crate::app::{KitsuneApp, Tab};
 use crate::theme::{family_medium, family_semibold, Palette, Theme};
 use crate::widgets;
 use crate::widgets::icon::{self, Icon};
@@ -26,8 +26,10 @@ pub(crate) fn render(app: &mut KitsuneApp, ui: &mut egui::Ui, palette: &Palette)
     nav_item(app, ui, palette, Tab::Status, Icon::Status, &t!("nav.status"));
     nav_item(app, ui, palette, Tab::Peers, Icon::Peers, &t!("nav.peers"));
     nav_item(app, ui, palette, Tab::ExitNode, Icon::ExitNode, &t!("nav.exit_node"));
+    nav_item(app, ui, palette, Tab::Sharing, Icon::Sharing, &t!("nav.sharing"));
     nav_item(app, ui, palette, Tab::Preferences, Icon::Preferences, &t!("nav.preferences"));
     nav_item(app, ui, palette, Tab::Accounts, Icon::Accounts, &t!("nav.accounts"));
+    nav_item(app, ui, palette, Tab::Tailnet, Icon::Tailnet, &t!("nav.tailnet"));
     nav_item(app, ui, palette, Tab::Tools, Icon::Tools, &t!("nav.tools"));
     nav_item(app, ui, palette, Tab::Settings, Icon::Settings, &t!("nav.settings"));
 
@@ -82,7 +84,7 @@ fn connection_card(app: &mut KitsuneApp, ui: &mut egui::Ui, palette: &Palette) {
                         if on {
                             app.connect();
                         } else {
-                            app.dispatch_connection(Action::Down);
+                            app.disconnect();
                         }
                     }
                 });

@@ -4,7 +4,7 @@ use rust_i18n::t;
 use crate::app::{KitsuneApp, Tab};
 use crate::tailscale::{self, PeerConnection, PeerStatus};
 use crate::theme::{family_medium, Palette};
-use crate::ui::common::{empty_state, info_row};
+use crate::ui::common::{empty_state, info_row, pin_button};
 use crate::widgets;
 
 const COPIED_FEEDBACK: std::time::Duration = std::time::Duration::from_millis(1500);
@@ -15,7 +15,7 @@ pub(crate) fn render(app: &mut KitsuneApp, ui: &mut egui::Ui, palette: &Palette)
         return;
     };
 
-    let peers = status.peers_sorted();
+    let peers = app.pinned_first(status.peers_sorted());
     if peers.is_empty() {
         empty_state(ui, palette, &t!("peers.empty"));
         return;
@@ -70,6 +70,9 @@ fn peer_row(app: &mut KitsuneApp, ui: &mut egui::Ui, palette: &Palette, peer: &P
                 app.expanded_peer = if expanded { None } else { Some(peer.id.clone()) };
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if pin_button(ui, palette, app.is_pinned(&peer.id), palette.text_secondary).clicked() {
+                    app.toggle_pin(&peer.id);
+                }
                 if ui.add_enabled(!app.busy, egui::Button::new(t!("peers.ping"))).clicked() {
                     app.tab = Tab::Tools;
                     app.ping_target = peer.display_name().to_owned();

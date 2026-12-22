@@ -49,6 +49,18 @@ pub(crate) fn render(app: &mut KitsuneApp, ui: &mut egui::Ui, palette: &Palette)
 
         divider(ui, palette);
 
+        toggle_row(ui, palette, &t!("settings.confirm_disconnect_title"), &t!("settings.confirm_disconnect_subtitle"), None, |ui| {
+            widgets::toggle_switch(ui, palette, &mut app.confirm_disconnect);
+        });
+
+        divider(ui, palette);
+
+        toggle_row(ui, palette, &t!("settings.disconnect_on_quit_title"), &t!("settings.disconnect_on_quit_subtitle"), None, |ui| {
+            widgets::toggle_switch(ui, palette, &mut app.disconnect_on_quit);
+        });
+
+        divider(ui, palette);
+
         toggle_row(ui, palette, &t!("settings.language"), &t!("settings.language_subtitle"), None, |ui| {
             language_combo(ui);
         });

@@ -2,7 +2,7 @@ use egui::{Align, Color32, Layout, Rounding};
 use rust_i18n::t;
 
 use crate::app::{Action, KitsuneApp};
-use crate::tailscale::SwitchProfile;
+use crate::tailscale::{DriveShare, ServeEntry, SwitchProfile};
 use crate::theme::{family_semibold, Palette};
 use crate::widgets;
 
@@ -79,6 +79,18 @@ pub(crate) fn confirm_switch_modal(app: &mut KitsuneApp, ctx: &egui::Context, pa
     }
 }
 
+pub(crate) fn confirm_disconnect_modal(app: &mut KitsuneApp, ctx: &egui::Context, palette: &Palette) {
+    let (title, body, verb) = (t!("modal.disconnect_title"), t!("modal.disconnect_body"), t!("modal.disconnect_verb"));
+    match confirm_scaffold(ctx, palette, "confirm-disconnect", &title, &body, &verb, palette.danger) {
+        ModalResult::None => {}
+        ModalResult::Cancelled => app.confirm_disconnect_open = false,
+        ModalResult::Confirmed => {
+            app.confirm_disconnect_open = false;
+            app.dispatch_connection(Action::Down);
+        }
+    }
+}
+
 pub(crate) fn confirm_remove_modal(app: &mut KitsuneApp, ctx: &egui::Context, palette: &Palette, profile: &SwitchProfile) {
     let body = t!("modal.remove_body", account = profile.account, tailnet = profile.tailnet);
 
@@ -88,6 +100,36 @@ pub(crate) fn confirm_remove_modal(app: &mut KitsuneApp, ctx: &egui::Context, pa
         ModalResult::Confirmed => {
             app.dispatch(Action::RemoveProfile(profile.id.clone()));
             app.confirm_remove = None;
+        }
+    }
+}
+
+pub(crate) fn confirm_stop_serve_modal(app: &mut KitsuneApp, ctx: &egui::Context, palette: &Palette, entry: &ServeEntry) {
+    let body = if entry.funnel {
+        t!("modal.stop_serve_body_public", url = entry.url, target = entry.target)
+    } else {
+        t!("modal.stop_serve_body", url = entry.url, target = entry.target)
+    };
+
+    match confirm_scaffold(ctx, palette, "confirm-stop-serve", &t!("modal.stop_serve_title"), &body, &t!("modal.stop_serve_verb"), palette.danger) {
+        ModalResult::None => {}
+        ModalResult::Cancelled => app.confirm_stop_serve = None,
+        ModalResult::Confirmed => {
+            app.dispatch(Action::StopServe(entry.clone()));
+            app.confirm_stop_serve = None;
+        }
+    }
+}
+
+pub(crate) fn confirm_unshare_modal(app: &mut KitsuneApp, ctx: &egui::Context, palette: &Palette, share: &DriveShare) {
+    let body = t!("modal.unshare_body", name = share.name, path = share.path);
+
+    match confirm_scaffold(ctx, palette, "confirm-unshare", &t!("modal.unshare_title"), &body, &t!("modal.unshare_verb"), palette.danger) {
+        ModalResult::None => {}
+        ModalResult::Cancelled => app.confirm_unshare = None,
+        ModalResult::Confirmed => {
+            app.dispatch(Action::DriveUnshare(share.name.clone()));
+            app.confirm_unshare = None;
         }
     }
 }

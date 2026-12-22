@@ -4,7 +4,7 @@ use rust_i18n::t;
 use crate::app::{Action, KitsuneApp};
 use crate::tailscale::{self, CountryGroup, PeerStatus};
 use crate::theme::{family_medium, Palette};
-use crate::ui::common::empty_state;
+use crate::ui::common::{empty_state, pin_button};
 use crate::widgets;
 use crate::widgets::icon::{self, Icon};
 
@@ -18,7 +18,7 @@ pub(crate) fn render(app: &mut KitsuneApp, ui: &mut egui::Ui, palette: &Palette)
     let candidates = status.exit_node_candidates();
     let located = status.location_exit_nodes();
 
-    selectable_row(app, ui, palette, current.is_none() && !auto, &t!("exit_node.none_title"), &t!("exit_node.none_subtitle"), |app| {
+    selectable_row(app, ui, palette, current.is_none() && !auto, None, (&t!("exit_node.none_title"), &t!("exit_node.none_subtitle")), |app| {
         app.dispatch(Action::SetExitNode(None));
     });
     ui.add_space(8.0);
@@ -29,7 +29,7 @@ pub(crate) fn render(app: &mut KitsuneApp, ui: &mut egui::Ui, palette: &Palette)
             (_, _, Some(suggested)) => t!("exit_node.auto_suggested", name = suggested),
             _ => t!("exit_node.auto_subtitle"),
         };
-        selectable_row(app, ui, palette, auto, &t!("exit_node.auto_title"), &auto_subtitle, |app| {
+        selectable_row(app, ui, palette, auto, None, (&t!("exit_node.auto_title"), &auto_subtitle), |app| {
             app.dispatch(Action::SetExitNode(Some(tailscale::AUTO_EXIT_NODE.to_owned())));
         });
         ui.add_space(8.0);
@@ -61,12 +61,12 @@ pub(crate) fn render(app: &mut KitsuneApp, ui: &mut egui::Ui, palette: &Palette)
             widgets::help_icon(ui, palette, &t!("exit_node.no_candidates_help"));
         });
     } else {
-        for peer in status.own_exit_nodes() {
+        for peer in app.pinned_first(status.own_exit_nodes()) {
             let selected = !auto && current.as_deref() == Some(peer.display_name());
             let host = peer.display_name().to_owned();
             let ip = peer.primary_ip().to_owned();
             let host_for_click = host.clone();
-            selectable_row(app, ui, palette, selected, &host, &ip, move |app| {
+            selectable_row(app, ui, palette, selected, Some(&peer.id), (&host, &ip), move |app| {
                 app.dispatch(Action::SetExitNode(Some(host_for_click)));
             });
             ui.add_space(8.0);
@@ -120,7 +120,7 @@ fn location_section(
                         (None, 1) => best.clone(),
                         (None, count) => t!("exit_node.city_servers", count = count).into_owned(),
                     };
-                    selectable_row(app, ui, palette, in_city.is_some(), &city.city, &subtitle, move |app| {
+                    selectable_row(app, ui, palette, in_city.is_some(), None, (&city.city, &subtitle), move |app| {
                         app.dispatch(Action::SetExitNode(Some(best)));
                     });
                     ui.add_space(8.0);
@@ -161,8 +161,8 @@ fn selectable_row(
     ui: &mut egui::Ui,
     palette: &Palette,
     selected: bool,
-    title: &str,
-    subtitle: &str,
+    pin: Option<&str>,
+    (title, subtitle): (&str, &str),
     on_click: impl FnOnce(&mut KitsuneApp),
 ) {
     let frame = if selected {
@@ -173,19 +173,25 @@ fn selectable_row(
     .rounding(Rounding::same(10.0))
     .inner_margin(egui::Margin::symmetric(14.0, 10.0));
 
+    let (title_color, subtitle_color) = if selected {
+        (palette.accent_contrast, Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 0xC8))
+    } else {
+        (palette.text_primary, palette.text_secondary)
+    };
+    let mut pin_hovered = false;
     let response = frame
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
-                    let (title_color, subtitle_color) = if selected {
-                        (palette.accent_contrast, Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 0xC8))
-                    } else {
-                        (palette.text_primary, palette.text_secondary)
-                    };
                     ui.label(egui::RichText::new(title).font(egui::FontId::new(13.5, family_medium())).color(title_color));
                     ui.label(egui::RichText::new(subtitle).size(11.5).color(subtitle_color));
                 });
+                if let Some(id) = pin {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        pin_hovered = pin_button(ui, palette, app.is_pinned(id), subtitle_color).hovered();
+                    });
+                }
             });
         })
         .response
@@ -194,7 +200,13 @@ fn selectable_row(
     if response.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
-    if response.clicked() && !app.busy {
-        on_click(app);
+    // ! The row's own click sense is registered after the star inside it, so
+    // egui hands every click to the row; the star is told apart by hover.
+    if response.clicked() {
+        match pin.filter(|_| pin_hovered) {
+            Some(id) => app.toggle_pin(id),
+            None if !app.busy => on_click(app),
+            None => {}
+        }
     }
 }
