@@ -329,6 +329,10 @@ impl Prefs {
         !url.is_empty() && !TAILSCALE_CONTROL_URLS.contains(&url)
     }
 
+    pub fn custom_control_server_host(&self) -> Option<&str> {
+        self.uses_custom_control_server().then(|| control_url_host(&self.control_url))
+    }
+
     // ! A bare `tailscale up` keeps the profile's control server, but any
     // `up` with flags resets it to Tailscale's unless `--login-server` is
     // repeated, failing on Headscale accounts with "can't change
@@ -336,6 +340,16 @@ impl Prefs {
     pub fn login_server_arg(&self) -> Option<String> {
         self.uses_custom_control_server().then(|| format!("--login-server={}", self.control_url))
     }
+}
+
+fn control_url_host(url: &str) -> &str {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    rest.split('/').next().unwrap_or(rest)
+}
+
+pub fn is_valid_control_url(url: &str) -> bool {
+    let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"));
+    rest.is_some_and(|rest| !control_url_host(rest).is_empty() && !rest.contains(char::is_whitespace))
 }
 
 // ! `tailscale get` doesn't report the control server, so this one field
@@ -776,6 +790,25 @@ mod tests {
         let headscale = Prefs { control_url: "https://hs.example.com".into(), ..Default::default() };
         assert!(headscale.uses_custom_control_server());
         assert_eq!(headscale.login_server_arg().as_deref(), Some("--login-server=https://hs.example.com"));
+    }
+
+    #[test]
+    fn control_urls_must_be_http_or_https_with_a_host() {
+        assert!(is_valid_control_url("https://hs.example.com"));
+        assert!(is_valid_control_url("http://10.0.0.5:8080/"));
+        assert!(!is_valid_control_url(""));
+        assert!(!is_valid_control_url("hs.example.com"));
+        assert!(!is_valid_control_url("https://"));
+        assert!(!is_valid_control_url("ftp://hs.example.com"));
+        assert!(!is_valid_control_url("https://hs.example .com"));
+    }
+
+    #[test]
+    fn custom_control_server_host_is_only_shown_for_custom_servers() {
+        let headscale = Prefs { control_url: "https://hs.example.com:8443/path".into(), ..Default::default() };
+        assert_eq!(headscale.custom_control_server_host(), Some("hs.example.com:8443"));
+        let saas = Prefs { control_url: "https://controlplane.tailscale.com".into(), ..Default::default() };
+        assert_eq!(saas.custom_control_server_host(), None);
     }
 
     #[test]

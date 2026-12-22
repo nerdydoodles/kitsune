@@ -114,6 +114,10 @@ preferences:
   operator_user: "Operator user: %{user}"
 
 accounts:
+  use_custom_server: "Usar um servidor personalizado"
+  custom_server_hint: "https://headscale.example.com"
+  custom_server_help: "Para Headscale ou outro servidor de controle auto-hospedado."
+  custom_server_invalid: "Digite uma URL começando com https:// ou http://"
   nickname_hint: "apelido (vazio para redefinir)"
   empty: "Nenhum perfil encontrado."
   active: "Ativa"

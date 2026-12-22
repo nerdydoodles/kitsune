@@ -283,6 +283,8 @@ pub struct KitsuneApp {
     pub confirm_remove: Option<SwitchProfile>,
     pub hostname_draft: Option<String>,
     pub nickname_draft: Option<String>,
+    pub use_custom_server: bool,
+    pub custom_server: String,
 
     pub copied_ip: Option<(String, Instant)>,
     pub peer_filter: String,
@@ -381,6 +383,8 @@ impl KitsuneApp {
             confirm_remove: None,
             hostname_draft: None,
             nickname_draft: None,
+            use_custom_server: false,
+            custom_server: String::new(),
             copied_ip: None,
             peer_filter: String::new(),
             show_offline_peers: cc.storage.and_then(|s| s.get_string(STORAGE_SHOW_OFFLINE_KEY)).is_none_or(|v| v == "true"),
@@ -458,9 +462,16 @@ impl KitsuneApp {
         self.tab = Tab::Status;
     }
 
+    pub fn custom_server_input(&self) -> Option<&str> {
+        self.use_custom_server.then(|| self.custom_server.trim())
+    }
+
     pub fn add_account(&mut self) {
         let return_to = self.profiles.iter().find(|p| p.selected).map(|p| p.id.clone());
-        self.start_login("add-account", &["login"], return_to);
+        let login_server = self.custom_server_input().map(|url| format!("--login-server={url}"));
+        let mut args = vec!["login"];
+        args.extend(login_server.as_deref());
+        self.start_login("add-account", &args, return_to);
         self.tab = Tab::Status;
     }
 

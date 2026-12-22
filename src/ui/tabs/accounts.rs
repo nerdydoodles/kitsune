@@ -2,6 +2,7 @@ use egui::{Align, Layout};
 use rust_i18n::t;
 
 use crate::app::{Action, KitsuneApp};
+use crate::tailscale;
 use crate::theme::{family_medium, Palette};
 use crate::ui::common::empty_state;
 use crate::widgets;
@@ -9,7 +10,7 @@ use crate::widgets;
 pub(crate) fn render(app: &mut KitsuneApp, ui: &mut egui::Ui, palette: &Palette) {
     if app.profiles.is_empty() {
         empty_state(ui, palette, &t!("accounts.empty"));
-        add_account_button(app, ui);
+        add_account_button(app, ui, palette);
         return;
     }
 
@@ -35,6 +36,9 @@ pub(crate) fn render(app: &mut KitsuneApp, ui: &mut egui::Ui, palette: &Palette)
                         details.push(profile.account.as_str());
                     }
                     details.push(profile.tailnet.as_str());
+                    if let Some(host) = app.prefs.as_ref().filter(|_| selected).and_then(|p| p.custom_control_server_host()) {
+                        details.push(host);
+                    }
                     ui.label(egui::RichText::new(details.join(" · ")).size(11.5).color(palette.text_secondary));
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -65,13 +69,29 @@ pub(crate) fn render(app: &mut KitsuneApp, ui: &mut egui::Ui, palette: &Palette)
         });
         ui.add_space(8.0);
     }
-    add_account_button(app, ui);
+    add_account_button(app, ui, palette);
 }
 
-fn add_account_button(app: &mut KitsuneApp, ui: &mut egui::Ui) {
+fn add_account_button(app: &mut KitsuneApp, ui: &mut egui::Ui, palette: &Palette) {
     ui.add_space(4.0);
-    if ui.add_enabled(!app.busy && app.login.is_none(), egui::Button::new(t!("accounts.add"))).clicked() {
-        app.add_account();
+    let server_valid = app.custom_server_input().is_none_or(tailscale::is_valid_control_url);
+    ui.horizontal(|ui| {
+        let enabled = !app.busy && app.login.is_none() && server_valid;
+        if ui.add_enabled(enabled, egui::Button::new(t!("accounts.add"))).clicked() {
+            app.add_account();
+        }
+        ui.add_space(8.0);
+        ui.checkbox(&mut app.use_custom_server, t!("accounts.use_custom_server"));
+    });
+    if app.use_custom_server {
+        ui.add_space(6.0);
+        ui.add(widgets::input::text(&mut app.custom_server, &t!("accounts.custom_server_hint")).desired_width(320.0));
+        let hint = if server_valid || app.custom_server.trim().is_empty() {
+            egui::RichText::new(t!("accounts.custom_server_help")).color(palette.text_muted)
+        } else {
+            egui::RichText::new(t!("accounts.custom_server_invalid")).color(palette.danger)
+        };
+        ui.label(hint.size(12.0));
     }
 }
 
