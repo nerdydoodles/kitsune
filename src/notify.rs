@@ -144,7 +144,7 @@ pub fn status_changes(
 
     let account = &next.self_.id;
     if !account.is_empty() && !key_warned.contains(account) {
-        if let Some(days) = next.self_.key_expires_in_days(now_unix).filter(|d| *d < KEY_EXPIRY_WARNING_DAYS) {
+        if let Some(days) = next.self_.key_expires_in_days(now_unix).filter(|d| *d <= KEY_EXPIRY_WARNING_DAYS) {
             key_warned.insert(account.clone());
             let body = if days <= 0 {
                 t!("notifications.key_expiring_today_body")

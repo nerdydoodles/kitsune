@@ -305,7 +305,8 @@ impl PeerStatus {
 
     pub fn key_expires_in_days(&self, now_unix: i64) -> Option<i64> {
         let expiry = parse_rfc3339_unix(self.key_expiry.as_deref()?)?;
-        Some((expiry - now_unix).div_euclid(86400))
+        let left = expiry - now_unix;
+        Some(if left <= 0 { -1 } else { (left + 86399) / 86400 })
     }
 
     pub fn magic_dns_name(&self) -> &str {
@@ -884,7 +885,8 @@ mod tests {
         let mut me = peer("me", "me.ts.net.", &[], true, false, false);
         assert_eq!(me.key_expires_in_days(0), None);
         me.key_expiry = Some("1970-01-11T12:00:00Z".to_owned());
-        assert_eq!(me.key_expires_in_days(0), Some(10));
+        assert_eq!(me.key_expires_in_days(0), Some(11));
+        assert_eq!(me.key_expires_in_days(10 * 86400 + 43_199), Some(1));
         assert_eq!(me.key_expires_in_days(11 * 86400), Some(-1));
     }
 
