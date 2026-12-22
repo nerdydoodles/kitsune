@@ -46,6 +46,9 @@ fn friendly_action_label(label: &str) -> String {
         "exit-node" | "exit-node-off" => t!("errors.couldnt_set_exit_node"),
         "pref" => t!("errors.couldnt_update_preference"),
         "operator" => t!("errors.couldnt_grant_permission"),
+        "start-daemon" => t!("errors.couldnt_start_daemon"),
+        "update" => t!("errors.couldnt_update_tailscale"),
+        "ip-forwarding" => t!("errors.couldnt_enable_ip_forwarding"),
         "ping" => t!("errors.ping_failed"),
         "netcheck" => t!("errors.netcheck_failed"),
         _ => t!("errors.something_went_wrong"),
@@ -64,6 +67,9 @@ fn success_message(label: &str) -> String {
         "exit-node" => t!("success.exit_node_set"),
         "exit-node-off" => t!("success.exit_node_off"),
         "operator" => t!("success.permission_granted"),
+        "start-daemon" => t!("success.daemon_started"),
+        "update" => t!("success.tailscale_updated"),
+        "ip-forwarding" => t!("success.ip_forwarding_enabled"),
         _ => t!("success.done"),
     }
     .into_owned()
@@ -77,6 +83,9 @@ fn pref_success_message(flag: &str, value: bool) -> String {
         "ssh" => t!("preferences.ssh_title"),
         "webclient" => t!("preferences.webclient_title"),
         "exit-node-allow-lan-access" => t!("exit_node.allow_lan_title"),
+        "stateful-filtering" => t!("preferences.stateful_filtering_title"),
+        "snat-subnet-routes" => t!("preferences.snat_subnet_routes_title"),
+        "sync" => t!("preferences.sync_title"),
         _ => return t!("success.done").into_owned(),
     };
     if value {
@@ -102,6 +111,9 @@ pub enum Action {
     Ping(String),
     Netcheck,
     GrantOperatorPermission,
+    StartDaemon,
+    UpdateTailscale,
+    EnableIpForwarding,
 }
 
 pub enum Event {
@@ -168,6 +180,16 @@ fn spawn_worker(action_rx: Receiver<Action>, event_tx: Sender<Event>) {
                     "operator",
                     tailscale::grant_operator_permission().map_err(|e| e.to_string()),
                 ),
+                Action::StartDaemon => {
+                    Event::ActionDone("start-daemon", tailscale::start_daemon().map_err(|e| e.to_string()))
+                }
+                Action::UpdateTailscale => {
+                    Event::ActionDone("update", tailscale::update().map_err(|e| e.to_string()))
+                }
+                Action::EnableIpForwarding => Event::ActionDone(
+                    "ip-forwarding",
+                    tailscale::enable_ip_forwarding().map_err(|e| e.to_string()),
+                ),
             };
             if event_tx.send(event).is_err() {
                 break;
@@ -210,6 +232,7 @@ pub struct KitsuneApp {
     status_identity: Option<(String, String, String)>,
     pub login: Option<LoginSession>,
     operator_prompt_dismissed: HashSet<String>,
+    pub operator_grant_failed: bool,
 
     pub busy: bool,
     pub connecting: bool,
@@ -301,6 +324,7 @@ impl KitsuneApp {
             status_identity: None,
             login: None,
             operator_prompt_dismissed: HashSet::new(),
+            operator_grant_failed: false,
             busy: false,
             connecting: false,
             connection_target: None,
@@ -462,9 +486,17 @@ impl KitsuneApp {
         }
     }
 
+    pub fn notify_success(&mut self, message: String) {
+        self.show_message(message, false);
+    }
+
     fn show_message(&mut self, message: String, is_error: bool) {
         self.last_message = Some((message, is_error, self.tab));
         self.last_message_at = Instant::now();
+    }
+
+    pub fn daemon_unreachable(&self) -> bool {
+        self.status_error.as_deref().is_some_and(tailscale::is_daemon_unreachable)
     }
 
     pub fn needs_operator_fix(&self) -> bool {
@@ -568,7 +600,13 @@ impl KitsuneApp {
                         self.status = Some(status);
                         self.status_error = None;
                     }
-                    Err(e) => self.status_error = Some(e),
+                    Err(e) => {
+                        if tailscale::is_daemon_unreachable(&e) || e == tailscale::TimedOut.to_string() {
+                            self.status = None;
+                            self.status_identity = None;
+                        }
+                        self.status_error = Some(e);
+                    }
                 },
                 Event::Prefs(result) => {
                     if let Ok(prefs) = result {
@@ -584,6 +622,9 @@ impl KitsuneApp {
                     self.busy = false;
                     if (label == "up" || label == "down") && result.is_err() {
                         self.settle_connection();
+                    }
+                    if label == "operator" {
+                        self.operator_grant_failed = result.is_err();
                     }
                     self.report(label, result);
                     self.refresh_all();

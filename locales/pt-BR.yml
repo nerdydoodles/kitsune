@@ -43,6 +43,18 @@ status:
   open_in_browser: "Abrir no navegador"
   cancel_login: "Cancelar"
   accept_routes: "Aceitar rotas"
+  health_connect: "Conectar"
+  health_log_in: "Entrar"
+  health_update: "Atualizar o Tailscale"
+  health_exit_node_off: "Desativar o exit node"
+  health_exit_node_auto: "Usar o exit node recomendado"
+  health_disable_stateful_filtering: "Desativar a filtragem stateful"
+  health_enable_snat: "Ativar SNAT nas rotas de sub-rede"
+  health_enable_sync: "Ativar a sincronização"
+  health_enable_ip_forwarding: "Ativar o encaminhamento de IP"
+  health_open_browser: "Abrir o navegador"
+  health_copy_sign_command: "Copiar o comando de assinatura"
+  health_learn_more: "Saiba mais"
   couldnt_read_status: "Não foi possível ler o status do Tailscale: %{error}"
   log_out: "Sair da conta"
   admin_console: "Console de administração"
@@ -62,6 +74,9 @@ exit_node:
   no_candidates_help: "Em outro dispositivo dessa tailnet, rode `tailscale set --advertise-exit-node` e, se a sua tailnet exigir, aprove no console de administração."
 
 preferences:
+  stateful_filtering_title: "Filtragem stateful"
+  snat_subnet_routes_title: "SNAT nas rotas de sub-rede"
+  sync_title: "Sincronização com o plano de controle"
   loading: "Carregando preferências..."
   accept_dns_title: "Aceitar configuração de DNS"
   accept_dns_subtitle: "Usar as configurações de DNS do console de administração"
@@ -114,11 +129,18 @@ modal:
   remove_verb: "Remover"
   remove_body: "Isso remove %{account} na %{tailnet} desse dispositivo. Você pode adicioná-la de volta depois fazendo login de novo."
 
+daemon:
+  title: "O Tailscale não está rodando"
+  body: "O Kitsune não consegue falar com o serviço do Tailscale (tailscaled) neste computador. Inicie-o para conectar; sua senha será pedida. O Kitsune continua verificando e retoma assim que ele estiver rodando."
+  start: "Iniciar o Tailscale"
+
 operator:
   title: "Permitir que o Kitsune gerencie o Tailscale"
   body: "Por padrão, só o administrador do sistema pode alterar as configurações do Tailscale. Permita que o seu usuário (%{user}) opere o Tailscale para que o Kitsune possa conectar, desconectar, escolher um exit node e alterar preferências sem pedir sua senha toda vez. Sua senha será pedida uma única vez agora."
   per_account: "O Tailscale guarda essa permissão por conta, então cada conta que você adicionar precisa dela uma vez."
   allow: "Permitir"
+  terminal_hint: "Prefere o terminal? Rode:"
+  fallback_hint: "Se não funcionar, este funciona:"
   not_now: "Agora não"
 
 banner:
@@ -132,6 +154,10 @@ tray:
   quit: "Sair"
 
 success:
+  daemon_started: "Tailscale iniciado"
+  tailscale_updated: "Tailscale atualizado"
+  ip_forwarding_enabled: "Encaminhamento de IP ativado"
+  copied: "Copiado para a área de transferência"
   connected: "Conectado"
   disconnected: "Desconectado"
   logged_out: "Você saiu da conta"
@@ -146,6 +172,10 @@ success:
   done: "Pronto"
 
 errors:
+  couldnt_start_daemon: "Não foi possível iniciar o Tailscale"
+  couldnt_update_tailscale: "Não foi possível atualizar o Tailscale"
+  couldnt_enable_ip_forwarding: "Não foi possível ativar o encaminhamento de IP"
+  daemon_not_responding: "O Tailscale não está respondendo (o comando demorou demais e foi interrompido)"
   couldnt_connect: "Não foi possível conectar"
   couldnt_disconnect: "Não foi possível desconectar"
   couldnt_log_out: "Não foi possível sair da conta"

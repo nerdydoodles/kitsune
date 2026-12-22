@@ -2,14 +2,24 @@ use egui::{Align, Layout};
 use rust_i18n::t;
 
 use crate::app::{Action, KitsuneApp};
-use crate::tailscale;
+use crate::health::{self, Remedy};
+use crate::tailscale::Status;
 use crate::theme::{family_medium, family_semibold, Palette};
 use crate::ui::common::info_row;
 use crate::widgets;
 
+const LINUX_DNS_KB: &str = "https://tailscale.com/kb/1188/linux-dns";
+const SUBNETS_KB: &str = "https://tailscale.com/kb/1019/subnets";
+const CAPTIVE_PORTAL_PROBE: &str = "http://neverssl.com";
+pub(crate) const AUTO_EXIT_NODE: &str = "auto:any";
 const COPIED_FEEDBACK: std::time::Duration = std::time::Duration::from_millis(1200);
 
 pub(crate) fn render(app: &mut KitsuneApp, ui: &mut egui::Ui, palette: &Palette) {
+    if app.daemon_unreachable() {
+        daemon_card(app, ui, palette);
+        return;
+    }
+
     let Some(status) = app.status.clone() else {
         match &app.status_error {
             Some(error) => ui.label(egui::RichText::new(t!("status.couldnt_read_status", error = error)).color(palette.danger)),
@@ -71,31 +81,112 @@ pub(crate) fn render(app: &mut KitsuneApp, ui: &mut egui::Ui, palette: &Palette)
         }
     });
 
-    if !status.health.is_empty() {
+    let warnings: Vec<&String> = status.health.iter().filter(|h| health::remedy(h) != Some(Remedy::Hide)).collect();
+    if !warnings.is_empty() {
         ui.add_space(14.0);
         widgets::card(palette).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(egui::RichText::new(t!("status.health_warnings")).font(egui::FontId::new(14.0, family_medium())).color(palette.warning));
-            for h in &status.health {
-                let warning = egui::RichText::new(format!("• {h}")).size(13.0).color(palette.text_secondary);
-                if !tailscale::is_accept_routes_warning(h) {
-                    ui.label(warning);
-                    continue;
-                }
-                ui.horizontal(|ui| {
-                    let button_height =
-                        ui.text_style_height(&egui::TextStyle::Button) + 2.0 * ui.spacing().button_padding.y;
-                    ui.set_min_height(button_height);
-                    ui.label(warning);
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.add_enabled(!app.busy, egui::Button::new(t!("status.accept_routes"))).clicked() {
-                            app.set_bool_pref("accept-routes", true);
-                        }
-                    });
-                });
+            for warning in warnings {
+                ui.add_space(4.0);
+                ui.label(egui::RichText::new(format!("• {warning}")).size(13.0).color(palette.text_secondary));
+                health_actions(app, ui, &status, warning);
             }
         });
     }
+}
+
+fn health_actions(app: &mut KitsuneApp, ui: &mut egui::Ui, status: &Status, warning: &str) {
+    let remedy = health::remedy(warning);
+    let link = health::link(warning).map(str::to_owned).or_else(|| match remedy {
+        Some(Remedy::DnsHelp) => Some(LINUX_DNS_KB.to_owned()),
+        Some(Remedy::EnableIpForwarding) => Some(SUBNETS_KB.to_owned()),
+        _ => None,
+    });
+    if remedy.is_none() && link.is_none() {
+        return;
+    }
+    ui.horizontal_wrapped(|ui| {
+        ui.add_space(12.0);
+        let enabled = !app.busy;
+        let action = |ui: &mut egui::Ui, label: std::borrow::Cow<'_, str>| ui.add_enabled(enabled, egui::Button::new(label)).clicked();
+        match remedy {
+            Some(Remedy::Connect) | Some(Remedy::LogIn) => {
+                let label = if remedy == Some(Remedy::LogIn) { t!("status.health_log_in") } else { t!("status.health_connect") };
+                if action(ui, label) {
+                    app.connect();
+                }
+            }
+            Some(Remedy::Update) => {
+                if action(ui, t!("status.health_update")) {
+                    app.dispatch(Action::UpdateTailscale);
+                }
+            }
+            Some(Remedy::ExitNodeUnavailable) => {
+                if action(ui, t!("status.health_exit_node_off")) {
+                    app.dispatch(Action::SetExitNode(None));
+                }
+                if action(ui, t!("status.health_exit_node_auto")) {
+                    app.dispatch(Action::SetExitNode(Some(AUTO_EXIT_NODE.to_owned())));
+                }
+            }
+            Some(Remedy::AcceptRoutes) => {
+                if action(ui, t!("status.accept_routes")) {
+                    app.set_bool_pref("accept-routes", true);
+                }
+            }
+            Some(Remedy::DisableStatefulFiltering) => {
+                if action(ui, t!("status.health_disable_stateful_filtering")) {
+                    app.set_bool_pref("stateful-filtering", false);
+                }
+            }
+            Some(Remedy::EnableSnat) => {
+                if action(ui, t!("status.health_enable_snat")) {
+                    app.set_bool_pref("snat-subnet-routes", true);
+                }
+            }
+            Some(Remedy::EnableSync) => {
+                if action(ui, t!("status.health_enable_sync")) {
+                    app.set_bool_pref("sync", true);
+                }
+            }
+            Some(Remedy::EnableIpForwarding) => {
+                if action(ui, t!("status.health_enable_ip_forwarding")) {
+                    app.dispatch(Action::EnableIpForwarding);
+                }
+            }
+            Some(Remedy::CaptivePortal) => {
+                if ui.button(t!("status.health_open_browser")).clicked() {
+                    let _ = open::that(CAPTIVE_PORTAL_PROBE);
+                }
+            }
+            Some(Remedy::LockedOut)
+                if !status.self_.public_key.is_empty() && ui.button(t!("status.health_copy_sign_command")).clicked() =>
+            {
+                ui.ctx().copy_text(format!("tailscale lock sign {}", status.self_.public_key));
+                app.notify_success(t!("success.copied").into_owned());
+            }
+            _ => {}
+        }
+        if let Some(link) = link {
+            if ui.button(t!("status.health_learn_more")).clicked() {
+                let _ = open::that(link);
+            }
+        }
+    });
+}
+
+fn daemon_card(app: &mut KitsuneApp, ui: &mut egui::Ui, palette: &Palette) {
+    widgets::card(palette).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(egui::RichText::new(t!("daemon.title")).font(egui::FontId::new(15.0, family_semibold())).color(palette.text_primary));
+        ui.add_space(6.0);
+        ui.label(egui::RichText::new(t!("daemon.body")).size(12.5).color(palette.text_secondary));
+        ui.add_space(10.0);
+        if ui.add_enabled(!app.busy, egui::Button::new(t!("daemon.start"))).clicked() {
+            app.dispatch(Action::StartDaemon);
+        }
+    });
 }
 
 fn operator_card(app: &mut KitsuneApp, ui: &mut egui::Ui, palette: &Palette, user: &str) {
@@ -115,6 +206,23 @@ fn operator_card(app: &mut KitsuneApp, ui: &mut egui::Ui, palette: &Palette, use
                 app.dismiss_operator_prompt();
             }
         });
+        ui.add_space(10.0);
+        ui.label(egui::RichText::new(t!("operator.terminal_hint")).size(12.0).color(palette.text_muted));
+        command_row(app, ui, palette, &format!("sudo tailscale set --operator={user}"));
+        if app.operator_grant_failed {
+            ui.label(egui::RichText::new(t!("operator.fallback_hint")).size(12.0).color(palette.text_muted));
+            command_row(app, ui, palette, &format!("sudo tailscale up --operator={user}"));
+        }
+    });
+}
+
+fn command_row(app: &mut KitsuneApp, ui: &mut egui::Ui, palette: &Palette, command: &str) {
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(command).monospace().size(12.0).color(palette.text_primary));
+        if widgets::copy_button(ui, palette, palette.card_bg, false).clicked() {
+            ui.ctx().copy_text(command.to_owned());
+            app.notify_success(t!("success.copied").into_owned());
+        }
     });
 }
 
