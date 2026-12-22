@@ -2,6 +2,7 @@ use egui::{Align, Layout};
 use rust_i18n::t;
 
 use crate::app::{Action, KitsuneApp};
+use crate::tailscale;
 use crate::theme::{family_medium, family_semibold, Palette};
 use crate::ui::common::info_row;
 use crate::widgets;
@@ -76,7 +77,22 @@ pub(crate) fn render(app: &mut KitsuneApp, ui: &mut egui::Ui, palette: &Palette)
             ui.set_width(ui.available_width());
             ui.label(egui::RichText::new(t!("status.health_warnings")).font(egui::FontId::new(14.0, family_medium())).color(palette.warning));
             for h in &status.health {
-                ui.label(egui::RichText::new(format!("• {h}")).size(13.0).color(palette.text_secondary));
+                let warning = egui::RichText::new(format!("• {h}")).size(13.0).color(palette.text_secondary);
+                if !tailscale::is_accept_routes_warning(h) {
+                    ui.label(warning);
+                    continue;
+                }
+                ui.horizontal(|ui| {
+                    let button_height =
+                        ui.text_style_height(&egui::TextStyle::Button) + 2.0 * ui.spacing().button_padding.y;
+                    ui.set_min_height(button_height);
+                    ui.label(warning);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.add_enabled(!app.busy, egui::Button::new(t!("status.accept_routes"))).clicked() {
+                            app.set_bool_pref("accept-routes", true);
+                        }
+                    });
+                });
             }
         });
     }

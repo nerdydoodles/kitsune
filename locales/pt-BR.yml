@@ -42,6 +42,7 @@ status:
   finish_login: "Finalize o login:"
   open_in_browser: "Abrir no navegador"
   cancel_login: "Cancelar"
+  accept_routes: "Aceitar rotas"
   couldnt_read_status: "Não foi possível ler o status do Tailscale: %{error}"
   log_out: "Sair da conta"
   admin_console: "Console de administração"
