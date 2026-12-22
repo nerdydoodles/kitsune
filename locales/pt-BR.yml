@@ -38,13 +38,17 @@ chrome:
   no_commands: "Nenhum comando executado ainda."
 
 status:
+  key_expires_soon_title: "A chave deste dispositivo expira em %{days} dias"
+  key_expires_today_title: "A chave deste dispositivo expira hoje"
+  key_expired_title: "A chave deste dispositivo expirou"
+  key_expired_body: "Ele está fora da tailnet até você fazer login de novo."
   hostname_hint: "nome do dispositivo"
   hostname_invalid: "Use até 63 letras, números e hífens."
   key_expiry: "Expiração da chave"
   key_expires_in: "em %{days} dias"
   key_expires_today: "hoje"
   key_expired: "expirada"
-  key_expiry_warning: "A chave deste dispositivo expira em breve. Renove agora para ele não cair da tailnet; as conexões continuam enquanto você faz login."
+  key_expiry_warning: "Renove agora para ele não cair da tailnet. As conexões continuam enquanto você faz login."
   reauthenticate: "Reautenticar"
   state: "Estado"
   state_connected: "Conectado"

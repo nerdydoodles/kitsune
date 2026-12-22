@@ -129,7 +129,11 @@ large file:
   Preferences' CLI-backed toggles and Settings' app-level toggles are both
   just a `toggle_row` call with a different closure), plus `card_title`,
   `section_label`, and `marker_row` (an `info_row` with a status dot before
-  the value), shared by the Tools and Tailnet tabs' read-only cards.
+  the value), shared by the Tools and Tailnet tabs' read-only cards, and
+  `warning_alert` (a tinted, bordered callout with icon, title, body and one
+  action button on the right — the shape for "something needs attention,
+  here's the fix", instead of loose warning text and a button dropped into
+  another card).
 - `ui/tabs/*.rs` — one file per `Tab` variant, each exposing a `render(app,
   ui, palette)`. Anything used by only one tab (`peer_row`, `selectable_row`,
   `console`, `ip_rows`, the Settings tab's `sponsor_button`, ...) stays

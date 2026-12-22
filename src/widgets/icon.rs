@@ -24,6 +24,7 @@ pub enum Icon {
     Settings,
     Heart,
     Star,
+    Warning,
 }
 
 impl Icon {
@@ -50,6 +51,7 @@ impl Icon {
             Icon::Settings => p::GEAR_SIX,
             Icon::Heart => p::HEART,
             Icon::Star => p::STAR,
+            Icon::Warning => p::WARNING,
         }
     }
 }

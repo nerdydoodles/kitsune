@@ -5,7 +5,7 @@ use crate::app::{Action, KitsuneApp};
 use crate::health::{self, Remedy};
 use crate::tailscale::{self, Status};
 use crate::theme::{family_medium, family_semibold, Palette};
-use crate::ui::common::info_row;
+use crate::ui::common::{info_row, warning_alert};
 use crate::widgets;
 
 const LINUX_DNS_KB: &str = "https://tailscale.com/kb/1188/linux-dns";
@@ -33,6 +33,19 @@ pub(crate) fn render(app: &mut KitsuneApp, ui: &mut egui::Ui, palette: &Palette)
         ui.add_space(14.0);
     }
 
+    if let Some(days) = status.self_.key_expires_in_days(tailscale::unix_now()).filter(|d| *d <= KEY_EXPIRY_WARNING_DAYS) {
+        let (title, body) = match days {
+            d if d < 0 => (t!("status.key_expired_title"), t!("status.key_expired_body")),
+            0 => (t!("status.key_expires_today_title"), t!("status.key_expiry_warning")),
+            d => (t!("status.key_expires_soon_title", days = d), t!("status.key_expiry_warning")),
+        };
+        let enabled = !app.busy && app.login.is_none();
+        if warning_alert(ui, palette, &title, &body, &t!("status.reauthenticate"), enabled) {
+            app.reauthenticate();
+        }
+        ui.add_space(14.0);
+    }
+
     widgets::card(palette).show(ui, |ui| {
         ui.set_width(ui.available_width());
         device_name(app, ui, palette, &status);
@@ -56,14 +69,6 @@ pub(crate) fn render(app: &mut KitsuneApp, ui: &mut egui::Ui, palette: &Palette)
                 d => t!("status.key_expires_in", days = d),
             };
             info_row(ui, palette, &t!("status.key_expiry"), &value);
-        }
-        if key_days.is_some_and(|d| d <= KEY_EXPIRY_WARNING_DAYS) {
-            ui.add_space(6.0);
-            ui.label(egui::RichText::new(t!("status.key_expiry_warning")).size(12.5).color(palette.warning));
-            ui.add_space(4.0);
-            if ui.add_enabled(!app.busy && app.login.is_none(), egui::Button::new(t!("status.reauthenticate"))).clicked() {
-                app.reauthenticate();
-            }
         }
 
         if status.needs_login() {
