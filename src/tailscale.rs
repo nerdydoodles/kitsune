@@ -377,6 +377,10 @@ impl Prefs {
         !url.is_empty() && !TAILSCALE_CONTROL_URLS.contains(&url)
     }
 
+    pub fn custom_control_server_host(&self) -> Option<&str> {
+        self.uses_custom_control_server().then(|| control_url_host(&self.control_url))
+    }
+
     // ! A bare `tailscale up` keeps the profile's control server, but any
     // `up` with flags resets it to Tailscale's unless `--login-server` is
     // repeated, failing on Headscale accounts with "can't change
@@ -384,6 +388,16 @@ impl Prefs {
     pub fn login_server_arg(&self) -> Option<String> {
         self.uses_custom_control_server().then(|| format!("--login-server={}", self.control_url))
     }
+}
+
+fn control_url_host(url: &str) -> &str {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    rest.split('/').next().unwrap_or(rest)
+}
+
+pub fn is_valid_control_url(url: &str) -> bool {
+    let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"));
+    rest.is_some_and(|rest| !control_url_host(rest).is_empty() && !rest.contains(char::is_whitespace))
 }
 
 // ! `tailscale get` doesn't report the control server, so this one field
@@ -421,8 +435,20 @@ pub struct SwitchProfile {
     pub id: String,
     pub tailnet: String,
     pub account: String,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub nickname: String,
     #[serde(default)]
     pub selected: bool,
+}
+
+impl SwitchProfile {
+    pub fn display_name(&self) -> &str {
+        if self.nickname.is_empty() { &self.account } else { &self.nickname }
+    }
+
+    pub fn has_nickname(&self) -> bool {
+        !self.nickname.is_empty() && self.nickname != self.account
+    }
 }
 
 pub fn list_profiles() -> Result<Vec<SwitchProfile>> {
@@ -622,6 +648,22 @@ pub fn set_exit_node(node: Option<&str>) -> Result<()> {
     Ok(())
 }
 
+pub fn is_valid_hostname(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 63 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
+pub fn set_hostname(name: &str) -> Result<()> {
+    let arg = format!("--hostname={name}");
+    run(&["set", &arg])?;
+    Ok(())
+}
+
+pub fn set_nickname(nickname: &str) -> Result<()> {
+    let arg = format!("--nickname={nickname}");
+    run(&["set", &arg])?;
+    Ok(())
+}
+
 pub fn suggest_exit_node() -> Result<Option<String>> {
     let out = run(&["exit-node", "suggest"])?;
     Ok(parse_exit_node_suggestion(&out))
@@ -639,6 +681,15 @@ pub fn ping(host: &str) -> Result<String> {
 
 pub fn netcheck() -> Result<String> {
     run_with_timeout(&["netcheck"], Duration::from_secs(30))
+}
+
+pub fn bugreport() -> Result<String> {
+    let out = run_with_timeout(&["bugreport"], Duration::from_secs(60))?;
+    parse_bugreport_id(&out).context("`tailscale bugreport` printed no ID")
+}
+
+fn parse_bugreport_id(out: &str) -> Option<String> {
+    out.trim().lines().map(str::trim).rfind(|line| !line.is_empty()).map(str::to_owned)
 }
 
 pub fn is_daemon_unreachable(message: &str) -> bool {
@@ -847,6 +898,43 @@ mod tests {
     }
 
     #[test]
+    fn bugreport_id_is_the_last_non_empty_line() {
+        assert_eq!(parse_bugreport_id("BUG-abc-20261222T000000Z-def\n"), Some("BUG-abc-20261222T000000Z-def".to_owned()));
+        assert_eq!(parse_bugreport_id("warning: something\n\n  BUG-xyz  \n\n"), Some("BUG-xyz".to_owned()));
+        assert_eq!(parse_bugreport_id(" \n\n"), None);
+    }
+
+    #[test]
+    fn hostnames_are_validated_as_dns_labels() {
+        assert!(is_valid_hostname("my-laptop-2"));
+        assert!(is_valid_hostname(&"a".repeat(63)));
+        assert!(!is_valid_hostname(""));
+        assert!(!is_valid_hostname(&"a".repeat(64)));
+        assert!(!is_valid_hostname("my laptop"));
+        assert!(!is_valid_hostname("laptop.local"));
+        assert!(!is_valid_hostname("notebook_1"));
+        assert!(!is_valid_hostname("café"));
+    }
+
+    #[test]
+    fn profiles_show_their_nickname_and_fall_back_to_the_account() {
+        let profiles: Vec<SwitchProfile> = serde_json::from_str(
+            r#"[
+                {"id": "1", "nickname": "Work", "tailnet": "corp.com", "account": "me@corp.com", "selected": true},
+                {"id": "2", "nickname": "me@home.com", "tailnet": "home", "account": "me@home.com"},
+                {"id": "3", "tailnet": "old", "account": "me@old.com"}
+            ]"#,
+        )
+        .unwrap();
+        assert_eq!(profiles[0].display_name(), "Work");
+        assert!(profiles[0].has_nickname());
+        assert_eq!(profiles[1].display_name(), "me@home.com");
+        assert!(!profiles[1].has_nickname());
+        assert_eq!(profiles[2].display_name(), "me@old.com");
+        assert!(!profiles[2].has_nickname());
+    }
+
+    #[test]
     fn custom_control_servers_get_their_login_server_repeated() {
         let saas = Prefs { control_url: "https://controlplane.tailscale.com".into(), ..Default::default() };
         assert!(!saas.uses_custom_control_server());
@@ -858,6 +946,25 @@ mod tests {
         let headscale = Prefs { control_url: "https://hs.example.com".into(), ..Default::default() };
         assert!(headscale.uses_custom_control_server());
         assert_eq!(headscale.login_server_arg().as_deref(), Some("--login-server=https://hs.example.com"));
+    }
+
+    #[test]
+    fn control_urls_must_be_http_or_https_with_a_host() {
+        assert!(is_valid_control_url("https://hs.example.com"));
+        assert!(is_valid_control_url("http://10.0.0.5:8080/"));
+        assert!(!is_valid_control_url(""));
+        assert!(!is_valid_control_url("hs.example.com"));
+        assert!(!is_valid_control_url("https://"));
+        assert!(!is_valid_control_url("ftp://hs.example.com"));
+        assert!(!is_valid_control_url("https://hs.example .com"));
+    }
+
+    #[test]
+    fn custom_control_server_host_is_only_shown_for_custom_servers() {
+        let headscale = Prefs { control_url: "https://hs.example.com:8443/path".into(), ..Default::default() };
+        assert_eq!(headscale.custom_control_server_host(), Some("hs.example.com:8443"));
+        let saas = Prefs { control_url: "https://controlplane.tailscale.com".into(), ..Default::default() };
+        assert_eq!(saas.custom_control_server_host(), None);
     }
 
     #[test]

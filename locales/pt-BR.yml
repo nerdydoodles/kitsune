@@ -19,6 +19,9 @@ subtitle:
   settings: "Como o próprio app se comporta nesse dispositivo"
 
 common:
+  rename: "Renomear"
+  save: "Salvar"
+  cancel: "Cancelar"
   loading_status: "Carregando status..."
 
 sidebar:
@@ -29,6 +32,8 @@ chrome:
   no_commands: "Nenhum comando executado ainda."
 
 status:
+  hostname_hint: "nome do dispositivo"
+  hostname_invalid: "Use até 63 letras, números e hífens."
   key_expiry: "Expiração da chave"
   key_expires_in: "em %{days} dias"
   key_expires_today: "hoje"
@@ -119,6 +124,11 @@ preferences:
   operator_user: "Operator user: %{user}"
 
 accounts:
+  use_custom_server: "Usar um servidor personalizado"
+  custom_server_hint: "https://headscale.example.com"
+  custom_server_help: "Para Headscale ou outro servidor de controle auto-hospedado."
+  custom_server_invalid: "Digite uma URL começando com https:// ou http://"
+  nickname_hint: "apelido (vazio para redefinir)"
   empty: "Nenhum perfil encontrado."
   active: "Ativa"
   switch: "Trocar"
@@ -132,6 +142,9 @@ tools:
   run: "Executar"
   netcheck_title: "Verificação de rede"
   run_netcheck: "Rodar netcheck"
+  bug_report_title: "Relatório de bug"
+  bug_report_body: "Gera um ID que permite ao suporte da Tailscale encontrar os logs deste dispositivo. Inclua-o ao falar com o suporte ou abrir uma issue."
+  copy_bug_report_id: "Copiar ID do relatório de bug"
 
 settings:
   start_at_login_title: "Iniciar no login"
@@ -220,6 +233,8 @@ tray:
   quit: "Sair"
 
 success:
+  device_renamed: "Dispositivo renomeado"
+  account_renamed: "Apelido da conta atualizado"
   reauthenticated: "Chave renovada"
   daemon_started: "Tailscale iniciado"
   tailscale_updated: "Tailscale atualizado"
@@ -236,11 +251,14 @@ success:
   permission_granted: "Permissão concedida"
   pref_on: "%{name}: ativado"
   pref_off: "%{name}: desativado"
+  bug_report_copied: "ID do relatório de bug copiado"
   done: "Pronto"
   files_sent: "Arquivos enviados"
   file_received: "%{name} recebido"
 
 errors:
+  couldnt_rename_device: "Não foi possível renomear este dispositivo"
+  couldnt_rename_account: "Não foi possível atualizar o apelido da conta"
   couldnt_reauthenticate: "Não foi possível renovar a chave"
   couldnt_start_daemon: "Não foi possível iniciar o Tailscale"
   couldnt_update_tailscale: "Não foi possível atualizar o Tailscale"
@@ -257,6 +275,7 @@ errors:
   couldnt_grant_permission: "Não foi possível conceder a permissão"
   ping_failed: "O ping falhou"
   netcheck_failed: "A verificação de rede falhou"
+  couldnt_create_bug_report: "Não foi possível criar o relatório de bug"
   something_went_wrong: "Algo deu errado"
   couldnt_update_startup_setting: "Não foi possível atualizar a configuração de inicialização: %{error}"
   couldnt_send_files: "Não foi possível enviar os arquivos"

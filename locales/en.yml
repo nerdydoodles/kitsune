@@ -19,6 +19,9 @@ subtitle:
   settings: "How this app itself behaves on this device"
 
 common:
+  rename: "Rename"
+  save: "Save"
+  cancel: "Cancel"
   loading_status: "Loading status..."
 
 sidebar:
@@ -29,6 +32,8 @@ chrome:
   no_commands: "No commands run yet."
 
 status:
+  hostname_hint: "device name"
+  hostname_invalid: "Use up to 63 letters, digits and hyphens."
   key_expiry: "Key expiry"
   key_expires_in: "in %{days} days"
   key_expires_today: "today"
@@ -119,6 +124,11 @@ preferences:
   operator_user: "Operator user: %{user}"
 
 accounts:
+  use_custom_server: "Use a custom server"
+  custom_server_hint: "https://headscale.example.com"
+  custom_server_help: "For Headscale or another self-hosted control server."
+  custom_server_invalid: "Enter a URL starting with https:// or http://"
+  nickname_hint: "nickname (empty to reset)"
   empty: "No profiles found."
   active: "Active"
   switch: "Switch"
@@ -132,6 +142,9 @@ tools:
   run: "Run"
   netcheck_title: "Network check"
   run_netcheck: "Run netcheck"
+  bug_report_title: "Bug report"
+  bug_report_body: "Creates an ID that lets Tailscale support find this device's logs. Include it when you contact support or file an issue."
+  copy_bug_report_id: "Copy bug report ID"
 
 settings:
   start_at_login_title: "Start at login"
@@ -220,6 +233,8 @@ tray:
   quit: "Quit"
 
 success:
+  device_renamed: "Device renamed"
+  account_renamed: "Account nickname updated"
   reauthenticated: "Key renewed"
   daemon_started: "Tailscale started"
   tailscale_updated: "Tailscale updated"
@@ -236,11 +251,14 @@ success:
   permission_granted: "Permission granted"
   pref_on: "%{name}: turned on"
   pref_off: "%{name}: turned off"
+  bug_report_copied: "Bug report ID copied"
   done: "Done"
   files_sent: "Files sent"
   file_received: "Received %{name}"
 
 errors:
+  couldnt_rename_device: "Couldn't rename this device"
+  couldnt_rename_account: "Couldn't update the account nickname"
   couldnt_reauthenticate: "Couldn't renew the key"
   couldnt_start_daemon: "Couldn't start Tailscale"
   couldnt_update_tailscale: "Couldn't update Tailscale"
@@ -257,6 +275,7 @@ errors:
   couldnt_grant_permission: "Couldn't grant permission"
   ping_failed: "Ping failed"
   netcheck_failed: "Network check failed"
+  couldnt_create_bug_report: "Couldn't create a bug report"
   something_went_wrong: "Something went wrong"
   couldnt_update_startup_setting: "Couldn't update startup setting: %{error}"
   couldnt_send_files: "Couldn't send files"

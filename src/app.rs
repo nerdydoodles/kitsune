@@ -61,6 +61,9 @@ fn friendly_action_label(label: &str) -> String {
         "ping" => t!("errors.ping_failed"),
         "netcheck" => t!("errors.netcheck_failed"),
         "send-files" => t!("errors.couldnt_send_files"),
+        "bugreport" => t!("errors.couldnt_create_bug_report"),
+        "hostname" => t!("errors.couldnt_rename_device"),
+        "nickname" => t!("errors.couldnt_rename_account"),
         _ => t!("errors.something_went_wrong"),
     }
     .into_owned()
@@ -82,6 +85,9 @@ fn success_message(label: &str) -> String {
         "update" => t!("success.tailscale_updated"),
         "ip-forwarding" => t!("success.ip_forwarding_enabled"),
         "send-files" => t!("success.files_sent"),
+        "bugreport" => t!("success.bug_report_copied"),
+        "hostname" => t!("success.device_renamed"),
+        "nickname" => t!("success.account_renamed"),
         _ => t!("success.done"),
     }
     .into_owned()
@@ -120,8 +126,11 @@ pub enum Action {
     RemoveProfile(String),
     SetExitNode(Option<String>),
     SetBoolPref(&'static str, bool),
+    SetHostname(String),
+    SetNickname(String),
     Ping(String),
     Netcheck,
+    BugReport,
     GrantOperatorPermission,
     SuggestExitNode,
     StartDaemon,
@@ -203,12 +212,24 @@ fn spawn_worker(action_rx: Receiver<Action>, event_tx: Sender<Event>) {
                     value,
                     tailscale::set_bool_pref(flag, value).map_err(|e| e.to_string()),
                 ),
+                Action::SetHostname(name) => Event::ActionDone(
+                    "hostname",
+                    tailscale::set_hostname(&name).map_err(|e| e.to_string()),
+                ),
+                Action::SetNickname(nickname) => Event::ActionDone(
+                    "nickname",
+                    tailscale::set_nickname(&nickname).map_err(|e| e.to_string()),
+                ),
                 Action::Ping(host) => {
                     Event::TextOutput("ping", tailscale::ping(&host).map_err(|e| e.to_string()))
                 }
                 Action::Netcheck => Event::TextOutput(
                     "netcheck",
                     tailscale::netcheck().map_err(|e| e.to_string()),
+                ),
+                Action::BugReport => Event::TextOutput(
+                    "bugreport",
+                    tailscale::bugreport().map_err(|e| e.to_string()),
                 ),
                 Action::GrantOperatorPermission => Event::ActionDone(
                     "operator",
@@ -251,6 +272,7 @@ pub enum ToolRun {
     None,
     Ping,
     Netcheck,
+    BugReport,
 }
 
 pub struct KitsuneApp {
@@ -281,10 +303,16 @@ pub struct KitsuneApp {
     pub ping_target: String,
     pub ping_output: String,
     pub netcheck_output: String,
+    pub bug_report_id: Option<String>,
+    clipboard: Option<String>,
     pub tool_run: ToolRun,
 
     pub confirm_switch: Option<SwitchProfile>,
     pub confirm_remove: Option<SwitchProfile>,
+    pub hostname_draft: Option<String>,
+    pub nickname_draft: Option<String>,
+    pub use_custom_server: bool,
+    pub custom_server: String,
 
     pub copied_ip: Option<(String, Instant)>,
     pub peer_filter: String,
@@ -399,9 +427,15 @@ impl KitsuneApp {
             ping_target: String::new(),
             ping_output: String::new(),
             netcheck_output: String::new(),
+            bug_report_id: None,
+            clipboard: None,
             tool_run: ToolRun::None,
             confirm_switch: None,
             confirm_remove: None,
+            hostname_draft: None,
+            nickname_draft: None,
+            use_custom_server: false,
+            custom_server: String::new(),
             copied_ip: None,
             peer_filter: String::new(),
             show_offline_peers: cc.storage.and_then(|s| s.get_string(STORAGE_SHOW_OFFLINE_KEY)).is_none_or(|v| v == "true"),
@@ -490,9 +524,16 @@ impl KitsuneApp {
         self.tab = Tab::Status;
     }
 
+    pub fn custom_server_input(&self) -> Option<&str> {
+        self.use_custom_server.then(|| self.custom_server.trim())
+    }
+
     pub fn add_account(&mut self) {
         let return_to = self.profiles.iter().find(|p| p.selected).map(|p| p.id.clone());
-        self.start_login("add-account", &["login"], return_to);
+        let login_server = self.custom_server_input().map(|url| format!("--login-server={url}"));
+        let mut args = vec!["login"];
+        args.extend(login_server.as_deref());
+        self.start_login("add-account", &args, return_to);
         self.tab = Tab::Status;
     }
 
@@ -617,6 +658,11 @@ impl KitsuneApp {
         }
     }
 
+    pub fn dispatch_bug_report(&mut self) {
+        self.tool_run = ToolRun::BugReport;
+        self.dispatch(Action::BugReport);
+    }
+
     pub fn set_bool_pref(&mut self, flag: &'static str, value: bool) {
         if let Some(prefs) = &mut self.prefs {
             match flag {
@@ -734,7 +780,7 @@ impl KitsuneApp {
             accounts: self
                 .profiles
                 .iter()
-                .map(|p| tray::TrayAccount { id: p.id.clone(), label: p.account.clone(), selected: p.selected })
+                .map(|p| tray::TrayAccount { id: p.id.clone(), label: p.display_name().to_owned(), selected: p.selected })
                 .collect(),
         };
         if self.tray_synced.as_ref() == Some(&state) {
@@ -857,6 +903,11 @@ impl KitsuneApp {
                         Ok(text) => match label {
                             "ping" => self.ping_output = text,
                             "netcheck" => self.netcheck_output = text,
+                            "bugreport" => {
+                                self.clipboard = Some(text.clone());
+                                self.bug_report_id = Some(text);
+                                self.show_message(success_message(label), false);
+                            }
                             _ => {}
                         },
                         Err(e) => {
@@ -903,6 +954,9 @@ impl eframe::App for KitsuneApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.window_focused = ctx.input(|i| i.viewport().focused.unwrap_or(false));
         self.tick();
+        if let Some(text) = self.clipboard.take() {
+            ctx.copy_text(text);
+        }
 
         if self.pending_hide_frames > 0 {
             self.pending_hide_frames -= 1;

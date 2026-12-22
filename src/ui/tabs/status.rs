@@ -35,7 +35,7 @@ pub(crate) fn render(app: &mut KitsuneApp, ui: &mut egui::Ui, palette: &Palette)
 
     widgets::card(palette).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.label(egui::RichText::new(status.self_.display_name()).font(egui::FontId::new(18.0, family_semibold())).color(palette.text_primary));
+        device_name(app, ui, palette, &status);
         ui.add_space(6.0);
 
         info_row(ui, palette, &t!("status.state"), &status.state_label());
@@ -111,6 +111,43 @@ pub(crate) fn render(app: &mut KitsuneApp, ui: &mut egui::Ui, palette: &Palette)
                 health_actions(app, ui, &status, warning);
             }
         });
+    }
+}
+
+fn device_name(app: &mut KitsuneApp, ui: &mut egui::Ui, palette: &Palette, status: &Status) {
+    let Some(mut draft) = app.hostname_draft.take() else {
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(status.self_.display_name()).font(egui::FontId::new(18.0, family_semibold())).color(palette.text_primary));
+            if !status.self_.id.is_empty() {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.add_enabled(!app.busy, egui::Button::new(t!("common.rename"))).clicked() {
+                        app.hostname_draft = Some(status.self_.host_name.clone());
+                    }
+                });
+            }
+        });
+        return;
+    };
+    let name = draft.trim().to_owned();
+    let valid = tailscale::is_valid_hostname(&name);
+    let mut keep_editing = true;
+    ui.horizontal(|ui| {
+        let response = ui.add(widgets::input::text(&mut draft, &t!("status.hostname_hint")));
+        let submitted = response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let save = ui.add_enabled(valid && !app.busy, egui::Button::new(t!("common.save"))).clicked() || submitted;
+        if save && valid && !app.busy {
+            app.dispatch(Action::SetHostname(name.clone()));
+            keep_editing = false;
+        }
+        if ui.button(t!("common.cancel")).clicked() {
+            keep_editing = false;
+        }
+    });
+    if !valid && !name.is_empty() {
+        ui.label(egui::RichText::new(t!("status.hostname_invalid")).size(12.0).color(palette.danger));
+    }
+    if keep_editing {
+        app.hostname_draft = Some(draft);
     }
 }
 
