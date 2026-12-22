@@ -566,6 +566,33 @@ not direct commits to `main`. (Everything before v1.0.0 was squashed into one
 release commit, so the direct-to-`main` history before that point doesn't
 reflect this policy — it predates it.)
 
+### Backlog on the board
+
+The backlog is the board built into the repo's Issues tab: each issue's
+planning status (Backlog, Todo, In progress, In review, Done) is its column,
+and every card is an issue. Cards are written in English (public repo).
+
+- Every task, idea or fix the maintainer asks for goes on the board right
+  away, even if it's about to be done. Labels `P0`–`P3` carry its priority.
+- Starting a card moves it to **In progress**. Anything blocked on the
+  maintainer gets the `waiting on you` label (the board has no column for
+  that). When its PR is up, the PR says `Closes #n` and the card moves to
+  **In review**, still open. Only the maintainer approves, after testing:
+  merging the PR closes the issue and moves it to **Done**. Things with
+  nothing to test (docs, cleanup) can be closed directly.
+- Status changes go through the GraphQL `setIssueStatus` mutation
+  (`gh api graphql`), with the ids from `repository.planningStatuses`.
+- Read the board before proposing what to do next.
+- **Cards carry their context**, following `.github/ISSUE_TEMPLATE/card.md`:
+  *What to do* (what it is, where it shows up, what's decided, where it came
+  from, with links, and for features the user pain and reports behind it),
+  *What to review* (filled in when In review) and *What to unblock* (filled
+  in with `waiting on you`). On top, a *TL;DR* only while In review or
+  `waiting on you`: what the maintainer needs to do now, in up to three
+  lines, removed once the card moves again. Keep it short enough to
+  remember the subject months later; say what isn't known.
+- Releases happen only after the maintainer approves what's in review.
+
 ---
 
 ## Verifying a change
