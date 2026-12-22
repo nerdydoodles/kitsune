@@ -256,11 +256,49 @@ pub struct Prefs {
     pub shields_up: bool,
     #[serde(rename = "operator", alias = "OperatorUser", default, deserialize_with = "null_as_default")]
     pub operator_user: String,
+    #[serde(rename = "login-server", alias = "ControlURL", default, deserialize_with = "null_as_default")]
+    pub control_url: String,
+}
+
+const TAILSCALE_CONTROL_URLS: [&str; 2] = ["https://controlplane.tailscale.com", "https://login.tailscale.com"];
+
+impl Prefs {
+    pub fn uses_custom_control_server(&self) -> bool {
+        let url = self.control_url.trim_end_matches('/');
+        !url.is_empty() && !TAILSCALE_CONTROL_URLS.contains(&url)
+    }
+
+    // ! A bare `tailscale up` keeps the profile's control server, but any
+    // `up` with flags resets it to Tailscale's unless `--login-server` is
+    // repeated, failing on Headscale accounts with "can't change
+    // --login-server without --force-reauth".
+    pub fn login_server_arg(&self) -> Option<String> {
+        self.uses_custom_control_server().then(|| format!("--login-server={}", self.control_url))
+    }
+}
+
+// ! `tailscale get` doesn't report the control server, so this one field
+// still comes from `debug prefs`; failing to read it just means "assume
+// Tailscale's own servers".
+fn control_url_from_debug_prefs() -> Option<String> {
+    #[derive(Deserialize)]
+    struct ControlOnly {
+        #[serde(rename = "ControlURL", default)]
+        control_url: String,
+    }
+    let out = run(&["debug", "prefs"]).ok()?;
+    serde_json::from_str::<ControlOnly>(&out).ok().map(|p| p.control_url)
 }
 
 pub fn get_prefs() -> Result<Prefs> {
     match run(&["get", "--json"]) {
-        Ok(out) => serde_json::from_str(&out).context("failed to parse `tailscale get --json`"),
+        Ok(out) => {
+            let mut prefs: Prefs = serde_json::from_str(&out).context("failed to parse `tailscale get --json`")?;
+            if prefs.control_url.is_empty() {
+                prefs.control_url = control_url_from_debug_prefs().unwrap_or_default();
+            }
+            Ok(prefs)
+        }
         Err(e) if e.to_string().contains("unknown subcommand") => {
             let out = run(&["debug", "prefs"])?;
             serde_json::from_str(&out).context("failed to parse `tailscale debug prefs`")
@@ -537,6 +575,20 @@ mod tests {
         ));
         assert!(is_daemon_unreachable("failed to connect to local tailscaled; it doesn't appear to be running"));
         assert!(!is_daemon_unreachable("Access denied: prefs write access denied"));
+    }
+
+    #[test]
+    fn custom_control_servers_get_their_login_server_repeated() {
+        let saas = Prefs { control_url: "https://controlplane.tailscale.com".into(), ..Default::default() };
+        assert!(!saas.uses_custom_control_server());
+        assert_eq!(saas.login_server_arg(), None);
+
+        let unknown = Prefs::default();
+        assert!(!unknown.uses_custom_control_server());
+
+        let headscale = Prefs { control_url: "https://hs.example.com".into(), ..Default::default() };
+        assert!(headscale.uses_custom_control_server());
+        assert_eq!(headscale.login_server_arg().as_deref(), Some("--login-server=https://hs.example.com"));
     }
 
     #[test]

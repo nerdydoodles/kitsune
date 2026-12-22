@@ -74,7 +74,8 @@ pub(crate) fn render(app: &mut KitsuneApp, ui: &mut egui::Ui, palette: &Palette)
                 if ui.add_enabled(!app.busy, egui::Button::new(t!("status.log_out"))).clicked() {
                     app.dispatch(Action::Logout);
                 }
-                if ui.button(t!("status.admin_console")).clicked() {
+                let custom_server = app.prefs.as_ref().is_some_and(|p| p.uses_custom_control_server());
+                if !custom_server && ui.button(t!("status.admin_console")).clicked() {
                     let _ = open::that("https://login.tailscale.com/admin/machines");
                 }
             });
@@ -210,8 +211,9 @@ fn operator_card(app: &mut KitsuneApp, ui: &mut egui::Ui, palette: &Palette, use
         ui.label(egui::RichText::new(t!("operator.terminal_hint")).size(12.0).color(palette.text_muted));
         command_row(app, ui, palette, &format!("sudo tailscale set --operator={user}"));
         if app.operator_grant_failed {
+            let login_server = app.prefs.as_ref().and_then(|p| p.login_server_arg()).map(|a| format!(" {a}")).unwrap_or_default();
             ui.label(egui::RichText::new(t!("operator.fallback_hint")).size(12.0).color(palette.text_muted));
-            command_row(app, ui, palette, &format!("sudo tailscale up --operator={user}"));
+            command_row(app, ui, palette, &format!("sudo tailscale up --operator={user}{login_server}"));
         }
     });
 }
