@@ -43,7 +43,7 @@ fn friendly_action_label(label: &str) -> String {
         "switch" => t!("errors.couldnt_switch_accounts"),
         "remove-account" => t!("errors.couldnt_remove_account"),
         "add-account" => t!("errors.couldnt_add_account"),
-        "exit-node" => t!("errors.couldnt_set_exit_node"),
+        "exit-node" | "exit-node-off" => t!("errors.couldnt_set_exit_node"),
         "pref" => t!("errors.couldnt_update_preference"),
         "operator" => t!("errors.couldnt_grant_permission"),
         "ping" => t!("errors.ping_failed"),
@@ -52,6 +52,41 @@ fn friendly_action_label(label: &str) -> String {
     }
     .into_owned()
 }
+
+fn success_message(label: &str) -> String {
+    match label {
+        "up" => t!("success.connected"),
+        "down" => t!("success.disconnected"),
+        "logout" => t!("success.logged_out"),
+        "switch" => t!("success.switched_account"),
+        "remove-account" => t!("success.account_removed"),
+        "add-account" => t!("success.account_added"),
+        "exit-node" => t!("success.exit_node_set"),
+        "exit-node-off" => t!("success.exit_node_off"),
+        "operator" => t!("success.permission_granted"),
+        _ => t!("success.done"),
+    }
+    .into_owned()
+}
+
+fn pref_success_message(flag: &str, value: bool) -> String {
+    let name = match flag {
+        "accept-dns" => t!("preferences.accept_dns_title"),
+        "accept-routes" => t!("preferences.accept_routes_title"),
+        "shields-up" => t!("preferences.shields_up_title"),
+        "ssh" => t!("preferences.ssh_title"),
+        "webclient" => t!("preferences.webclient_title"),
+        "exit-node-allow-lan-access" => t!("exit_node.allow_lan_title"),
+        _ => return t!("success.done").into_owned(),
+    };
+    if value {
+        t!("success.pref_on", name = name).into_owned()
+    } else {
+        t!("success.pref_off", name = name).into_owned()
+    }
+}
+
+const SUCCESS_MESSAGE_DURATION: Duration = Duration::from_secs(4);
 
 pub enum Action {
     RefreshStatus,
@@ -74,6 +109,7 @@ pub enum Event {
     Prefs(Result<Prefs, String>),
     Profiles(Result<Vec<SwitchProfile>, String>),
     ActionDone(&'static str, Result<(), String>),
+    PrefDone(&'static str, bool, Result<(), String>),
     TextOutput(&'static str, Result<String, String>),
     LoginDone(&'static str, Arc<Interactive>, Result<(), String>),
 }
@@ -113,11 +149,12 @@ fn spawn_worker(action_rx: Receiver<Action>, event_tx: Sender<Event>) {
                     tailscale::remove_profile(&id).map_err(|e| e.to_string()),
                 ),
                 Action::SetExitNode(node) => Event::ActionDone(
-                    "exit-node",
+                    if node.is_some() { "exit-node" } else { "exit-node-off" },
                     tailscale::set_exit_node(node.as_deref()).map_err(|e| e.to_string()),
                 ),
-                Action::SetBoolPref(flag, value) => Event::ActionDone(
-                    "pref",
+                Action::SetBoolPref(flag, value) => Event::PrefDone(
+                    flag,
+                    value,
                     tailscale::set_bool_pref(flag, value).map_err(|e| e.to_string()),
                 ),
                 Action::Ping(host) => {
@@ -178,6 +215,7 @@ pub struct KitsuneApp {
     pub connecting: bool,
     connection_target: Option<(bool, Instant)>,
     pub last_message: Option<(String, bool, Tab)>,
+    last_message_at: Instant,
     last_poll: Instant,
 
     pub ping_target: String,
@@ -267,6 +305,7 @@ impl KitsuneApp {
             connecting: false,
             connection_target: None,
             last_message: None,
+            last_message_at: Instant::now(),
             last_poll: Instant::now() - POLL_INTERVAL,
             ping_target: String::new(),
             ping_output: String::new(),
@@ -375,7 +414,7 @@ impl KitsuneApp {
                 self.send(Action::RefreshStatus);
             }
             Err(e) => {
-                self.last_message = Some((format!("{}: {e}", friendly_action_label(label)), true, self.tab));
+                self.show_message(format!("{}: {e}", friendly_action_label(label)), true);
             }
         }
     }
@@ -416,6 +455,18 @@ impl KitsuneApp {
         self.dispatch(Action::SetBoolPref(flag, value));
     }
 
+    fn report(&mut self, label: &str, result: Result<(), String>) {
+        match result {
+            Ok(()) => self.show_message(success_message(label), false),
+            Err(e) => self.show_message(format!("{}: {e}", friendly_action_label(label)), true),
+        }
+    }
+
+    fn show_message(&mut self, message: String, is_error: bool) {
+        self.last_message = Some((message, is_error, self.tab));
+        self.last_message_at = Instant::now();
+    }
+
     pub fn needs_operator_fix(&self) -> bool {
         match &self.last_message {
             Some((msg, true, _)) => tailscale::is_operator_permission_error(msg),
@@ -445,11 +496,7 @@ impl KitsuneApp {
         match autostart::set_enabled(enabled) {
             Ok(()) => self.start_on_boot = enabled,
             Err(e) => {
-                self.last_message = Some((
-                    t!("errors.couldnt_update_startup_setting", error = e.to_string()).into_owned(),
-                    true,
-                    self.tab,
-                ));
+                self.show_message(t!("errors.couldnt_update_startup_setting", error = e.to_string()).into_owned(), true);
             }
         }
     }
@@ -538,19 +585,21 @@ impl KitsuneApp {
                     if (label == "up" || label == "down") && result.is_err() {
                         self.settle_connection();
                     }
-                    let tab = self.tab;
-                    self.last_message = result
-                        .err()
-                        .map(|e| (format!("{}: {e}", friendly_action_label(label)), true, tab));
+                    self.report(label, result);
+                    self.refresh_all();
+                }
+                Event::PrefDone(flag, value, result) => {
+                    self.busy = false;
+                    match result {
+                        Ok(()) => self.show_message(pref_success_message(flag, value), false),
+                        Err(e) => self.show_message(format!("{}: {e}", friendly_action_label("pref")), true),
+                    }
                     self.refresh_all();
                 }
                 Event::LoginDone(label, process, result) => {
                     if self.login.as_ref().is_some_and(|l| Arc::ptr_eq(&l.process, &process)) {
                         self.login = None;
-                        let tab = self.tab;
-                        self.last_message = result
-                            .err()
-                            .map(|e| (format!("{}: {e}", friendly_action_label(label)), true, tab));
+                        self.report(label, result);
                         self.refresh_all();
                     }
                 }
@@ -577,6 +626,12 @@ impl KitsuneApp {
             if self.terminal_log.len() > TERMINAL_LOG_CAP {
                 self.terminal_log.pop_front();
             }
+        }
+
+        if matches!(self.last_message, Some((_, false, _)))
+            && self.last_message_at.elapsed() >= SUCCESS_MESSAGE_DURATION
+        {
+            self.last_message = None;
         }
 
         if self.connection_target.is_some_and(|(_, at)| at.elapsed() >= CONNECTION_SETTLE_TIMEOUT) {

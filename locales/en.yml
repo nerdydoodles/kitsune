@@ -42,6 +42,7 @@ status:
   finish_login: "Finish logging in:"
   open_in_browser: "Open in browser"
   cancel_login: "Cancel"
+  accept_routes: "Accept routes"
   couldnt_read_status: "Couldn't read the Tailscale status: %{error}"
   log_out: "Log out"
   admin_console: "Admin console"
@@ -129,6 +130,20 @@ tray:
   disconnect: "Disconnect"
   exit_nodes: "Exit nodes"
   quit: "Quit"
+
+success:
+  connected: "Connected"
+  disconnected: "Disconnected"
+  logged_out: "Logged out"
+  switched_account: "Switched account"
+  account_removed: "Account removed"
+  account_added: "Signed in"
+  exit_node_set: "Exit node updated"
+  exit_node_off: "Exit node turned off"
+  permission_granted: "Permission granted"
+  pref_on: "%{name}: turned on"
+  pref_off: "%{name}: turned off"
+  done: "Done"
 
 errors:
   couldnt_connect: "Couldn't connect"

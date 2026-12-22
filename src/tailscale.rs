@@ -320,6 +320,10 @@ pub fn current_user() -> Option<String> {
     std::env::var("USER").ok().filter(|u| !u.is_empty())
 }
 
+pub fn is_accept_routes_warning(message: &str) -> bool {
+    message.contains("advertising routes") && message.contains("--accept-routes is false")
+}
+
 pub fn grant_operator_permission() -> Result<()> {
     let user = current_user().context("$USER is not set")?;
     let arg = format!("--operator={user}");
@@ -438,6 +442,12 @@ mod tests {
         let needs_login = Status { backend_state: "NeedsLogin".to_owned(), ..Default::default() };
         assert!(!needs_login.is_running());
         assert!(needs_login.needs_login());
+    }
+
+    #[test]
+    fn is_accept_routes_warning_matches_the_daemon_health_message() {
+        assert!(is_accept_routes_warning("Some peers are advertising routes but --accept-routes is false"));
+        assert!(!is_accept_routes_warning("Tailscale is stopped."));
     }
 
     #[test]
