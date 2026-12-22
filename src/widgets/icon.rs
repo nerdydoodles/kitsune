@@ -20,6 +20,7 @@ pub enum Icon {
     ChevronDown,
     Settings,
     Heart,
+    Warning,
 }
 
 impl Icon {
@@ -42,6 +43,7 @@ impl Icon {
             Icon::ChevronDown => p::CARET_DOWN,
             Icon::Settings => p::GEAR_SIX,
             Icon::Heart => p::HEART,
+            Icon::Warning => p::WARNING,
         }
     }
 }

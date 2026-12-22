@@ -32,13 +32,17 @@ chrome:
   no_commands: "No commands run yet."
 
 status:
+  key_expires_soon_title: "This device's key expires in %{days} days"
+  key_expires_today_title: "This device's key expires today"
+  key_expired_title: "This device's key has expired"
+  key_expired_body: "It's off the tailnet until you sign in again."
   hostname_hint: "device name"
   hostname_invalid: "Use up to 63 letters, digits and hyphens."
   key_expiry: "Key expiry"
   key_expires_in: "in %{days} days"
   key_expires_today: "today"
   key_expired: "expired"
-  key_expiry_warning: "This device's key expires soon. Renew it now so it doesn't drop off the tailnet; existing connections stay up while you sign in."
+  key_expiry_warning: "Renew it now so it doesn't drop off the tailnet. Existing connections stay up while you sign in."
   reauthenticate: "Reauthenticate"
   state: "State"
   state_connected: "Connected"
