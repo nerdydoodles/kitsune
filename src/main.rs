@@ -3,6 +3,7 @@ rust_i18n::i18n!("locales", fallback = "en");
 mod app;
 mod autostart;
 mod health;
+mod taildrop;
 mod tailscale;
 mod theme;
 mod tray;

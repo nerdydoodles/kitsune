@@ -1,11 +1,13 @@
 use std::collections::{HashSet, VecDeque};
+use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use rust_i18n::t;
 
-use crate::tailscale::{self, Interactive, LogLine, Prefs, Status, SwitchProfile};
+use crate::taildrop::{self, Pick};
+use crate::tailscale::{self, FileReceiver, Interactive, LogLine, Prefs, Status, SwitchProfile};
 use crate::theme::{self, Palette, Theme};
 use crate::widgets::logo;
 use crate::{autostart, tray};
@@ -15,6 +17,9 @@ const STORAGE_MINIMIZE_TO_TRAY_KEY: &str = "minimize_to_tray_on_close";
 const STORAGE_LOCALE_KEY: &str = "locale";
 const STORAGE_LAST_EXIT_NODE_KEY: &str = "last_exit_node";
 const STORAGE_SHOW_OFFLINE_KEY: &str = "show_offline_peers";
+const STORAGE_RECEIVE_FILES_KEY: &str = "taildrop_receive_files";
+const STORAGE_RECEIVE_FOLDER_KEY: &str = "taildrop_receive_folder";
+const FILE_RECEIVER_RETRY: Duration = Duration::from_secs(30);
 const TERMINAL_LOG_CAP: usize = 300;
 
 pub const SUPPORTED_LOCALES: [(&str, &str); 2] = [("en", "English"), ("pt-BR", "Português")];
@@ -54,6 +59,7 @@ fn friendly_action_label(label: &str) -> String {
         "ip-forwarding" => t!("errors.couldnt_enable_ip_forwarding"),
         "ping" => t!("errors.ping_failed"),
         "netcheck" => t!("errors.netcheck_failed"),
+        "send-files" => t!("errors.couldnt_send_files"),
         _ => t!("errors.something_went_wrong"),
     }
     .into_owned()
@@ -74,6 +80,7 @@ fn success_message(label: &str) -> String {
         "start-daemon" => t!("success.daemon_started"),
         "update" => t!("success.tailscale_updated"),
         "ip-forwarding" => t!("success.ip_forwarding_enabled"),
+        "send-files" => t!("success.files_sent"),
         _ => t!("success.done"),
     }
     .into_owned()
@@ -119,6 +126,12 @@ pub enum Action {
     StartDaemon,
     UpdateTailscale,
     EnableIpForwarding,
+    SendFiles(String, Vec<PathBuf>),
+}
+
+pub enum PickPurpose {
+    ReceiveFolder,
+    SendTo(String),
 }
 
 pub enum Event {
@@ -130,6 +143,8 @@ pub enum Event {
     TextOutput(&'static str, Result<String, String>),
     ExitNodeSuggestion(Option<String>),
     LoginDone(&'static str, Arc<Interactive>, Result<(), String>),
+    FileReceived(String),
+    Picked(PickPurpose, Option<Vec<PathBuf>>),
 }
 
 pub struct LoginSession {
@@ -142,6 +157,18 @@ fn spawn_worker(action_rx: Receiver<Action>, event_tx: Sender<Event>) {
     std::thread::spawn(move || {
         for action in action_rx {
             let event = match action {
+                // ! A transfer can take minutes; holding the serial worker
+                // that long would stall every status poll behind it, and
+                // `file cp` can't race the `set`/`up` calls the worker
+                // serializes, so it gets its own thread.
+                Action::SendFiles(target, files) => {
+                    let event_tx = event_tx.clone();
+                    std::thread::spawn(move || {
+                        let result = tailscale::send_files(&target, &files).map_err(|e| e.to_string());
+                        let _ = event_tx.send(Event::ActionDone("send-files", result));
+                    });
+                    continue;
+                }
                 Action::RefreshStatus => {
                     Event::Status(Box::new(tailscale::get_status().map_err(|e| e.to_string())))
                 }
@@ -263,6 +290,14 @@ pub struct KitsuneApp {
     pub show_offline_peers: bool,
     pub expanded_peer: Option<String>,
 
+    pub receive_files: bool,
+    pub receive_folder: PathBuf,
+    pub receive_folder_draft: String,
+    file_receiver: Option<FileReceiver>,
+    file_receiver_retry_at: Option<Instant>,
+    pub picking: bool,
+    pub picker_unavailable: bool,
+
     log_rx: Receiver<LogLine>,
     pub terminal_open: bool,
     pub terminal_log: VecDeque<LogLine>,
@@ -323,6 +358,13 @@ impl KitsuneApp {
                 .and_then(|s| s.get_string(STORAGE_MINIMIZE_TO_TRAY_KEY))
                 .is_some_and(|s| s == "true");
 
+        let receive_folder = cc
+            .storage
+            .and_then(|s| s.get_string(STORAGE_RECEIVE_FOLDER_KEY))
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(taildrop::default_download_dir);
+
         let app = Self {
             action_tx,
             event_tx,
@@ -355,6 +397,13 @@ impl KitsuneApp {
             peer_filter: String::new(),
             show_offline_peers: cc.storage.and_then(|s| s.get_string(STORAGE_SHOW_OFFLINE_KEY)).is_none_or(|v| v == "true"),
             expanded_peer: None,
+            receive_files: cc.storage.and_then(|s| s.get_string(STORAGE_RECEIVE_FILES_KEY)).is_none_or(|v| v == "true"),
+            receive_folder_draft: receive_folder.display().to_string(),
+            receive_folder,
+            file_receiver: None,
+            file_receiver_retry_at: None,
+            picking: false,
+            picker_unavailable: false,
             log_rx,
             terminal_open: false,
             terminal_log: VecDeque::new(),
@@ -489,6 +538,69 @@ impl KitsuneApp {
     pub fn dispatch_netcheck(&mut self) {
         self.tool_run = ToolRun::Netcheck;
         self.dispatch(Action::Netcheck);
+    }
+
+    pub fn pick_receive_folder(&mut self) {
+        self.start_pick(PickPurpose::ReceiveFolder, Pick::Folder(self.receive_folder.clone()));
+    }
+
+    pub fn pick_files_to_send(&mut self, target: String) {
+        self.start_pick(PickPurpose::SendTo(target), Pick::Files);
+    }
+
+    fn start_pick(&mut self, purpose: PickPurpose, kind: Pick) {
+        self.picking = true;
+        let event_tx = self.event_tx.clone();
+        std::thread::spawn(move || {
+            let _ = event_tx.send(Event::Picked(purpose, taildrop::pick(&kind)));
+        });
+    }
+
+    pub fn send_files(&mut self, target: String, files: Vec<PathBuf>) {
+        if files.is_empty() {
+            return;
+        }
+        self.last_message = None;
+        self.send(Action::SendFiles(target, files));
+    }
+
+    pub fn set_receive_folder(&mut self, folder: PathBuf) {
+        self.receive_folder_draft = folder.display().to_string();
+        if folder != self.receive_folder {
+            self.receive_folder = folder;
+            self.file_receiver_retry_at = None;
+        }
+    }
+
+    // ! Supervises `tailscale file get`: it only runs while connected and
+    // enabled, restarts when the folder changes, and is retried with a
+    // backoff if it exits on its own (e.g. no operator permission yet, or
+    // tailscaled restarting) rather than respawned every frame.
+    fn sync_file_receiver(&mut self) {
+        if self.file_receiver.as_ref().is_some_and(FileReceiver::has_exited) {
+            self.file_receiver = None;
+            self.file_receiver_retry_at = Some(Instant::now() + FILE_RECEIVER_RETRY);
+        }
+        let wanted = self.receive_files && self.status.as_ref().is_some_and(|s| s.is_running());
+        if let Some(receiver) = &self.file_receiver {
+            if !wanted || receiver.folder() != self.receive_folder {
+                receiver.stop();
+                self.file_receiver = None;
+            }
+        }
+        if !wanted || self.file_receiver.is_some() || self.file_receiver_retry_at.is_some_and(|at| Instant::now() < at) {
+            return;
+        }
+        let event_tx = self.event_tx.clone();
+        match FileReceiver::spawn(&self.receive_folder, move |name| {
+            let _ = event_tx.send(Event::FileReceived(name));
+        }) {
+            Ok(receiver) => {
+                self.file_receiver = Some(receiver);
+                self.file_receiver_retry_at = None;
+            }
+            Err(_) => self.file_receiver_retry_at = Some(Instant::now() + FILE_RECEIVER_RETRY),
+        }
     }
 
     pub fn set_bool_pref(&mut self, flag: &'static str, value: bool) {
@@ -654,7 +766,9 @@ impl KitsuneApp {
                     }
                 }
                 Event::ActionDone(label, result) => {
-                    self.busy = false;
+                    if label != "send-files" {
+                        self.busy = false;
+                    }
                     if (label == "up" || label == "down") && result.is_err() {
                         self.settle_connection();
                     }
@@ -680,6 +794,24 @@ impl KitsuneApp {
                     }
                 }
                 Event::ExitNodeSuggestion(suggestion) => self.exit_node_suggestion = suggestion,
+                Event::FileReceived(name) => {
+                    self.show_message(t!("success.file_received", name = name).into_owned(), false);
+                }
+                Event::Picked(purpose, picked) => {
+                    self.picking = false;
+                    match (purpose, picked) {
+                        (_, None) => {
+                            self.picker_unavailable = true;
+                            self.show_message(t!("errors.no_file_picker").into_owned(), true);
+                        }
+                        (PickPurpose::ReceiveFolder, Some(paths)) => {
+                            if let Some(folder) = paths.into_iter().next() {
+                                self.set_receive_folder(folder);
+                            }
+                        }
+                        (PickPurpose::SendTo(target), Some(paths)) => self.send_files(target, paths),
+                    }
+                }
                 Event::TextOutput(label, result) => {
                     self.busy = false;
                     self.tool_run = ToolRun::None;
@@ -724,6 +856,7 @@ impl KitsuneApp {
         }
 
         self.open_login_url_once();
+        self.sync_file_receiver();
         self.sync_tray();
     }
 }
@@ -783,6 +916,9 @@ impl eframe::App for KitsuneApp {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.abandon_login();
+        if let Some(receiver) = self.file_receiver.take() {
+            receiver.stop();
+        }
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
@@ -790,6 +926,8 @@ impl eframe::App for KitsuneApp {
         storage.set_string(STORAGE_MINIMIZE_TO_TRAY_KEY, self.minimize_to_tray_on_close.to_string());
         storage.set_string(STORAGE_LOCALE_KEY, rust_i18n::locale().to_string());
         storage.set_string(STORAGE_SHOW_OFFLINE_KEY, self.show_offline_peers.to_string());
+        storage.set_string(STORAGE_RECEIVE_FILES_KEY, self.receive_files.to_string());
+        storage.set_string(STORAGE_RECEIVE_FOLDER_KEY, self.receive_folder.display().to_string());
         storage.set_string(STORAGE_LAST_EXIT_NODE_KEY, self.last_exit_node.clone().unwrap_or_default());
     }
 }
