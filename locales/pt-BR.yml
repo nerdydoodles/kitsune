@@ -19,6 +19,9 @@ subtitle:
   settings: "Como o próprio app se comporta nesse dispositivo"
 
 common:
+  rename: "Renomear"
+  save: "Salvar"
+  cancel: "Cancelar"
   loading_status: "Carregando status..."
 
 sidebar:
@@ -29,6 +32,8 @@ chrome:
   no_commands: "Nenhum comando executado ainda."
 
 status:
+  hostname_hint: "nome do dispositivo"
+  hostname_invalid: "Use até 63 letras, números e hífens."
   key_expiry: "Expiração da chave"
   key_expires_in: "em %{days} dias"
   key_expires_today: "hoje"
@@ -109,6 +114,7 @@ preferences:
   operator_user: "Operator user: %{user}"
 
 accounts:
+  nickname_hint: "apelido (vazio para redefinir)"
   empty: "Nenhum perfil encontrado."
   active: "Ativa"
   switch: "Trocar"
@@ -175,6 +181,8 @@ tray:
   quit: "Sair"
 
 success:
+  device_renamed: "Dispositivo renomeado"
+  account_renamed: "Apelido da conta atualizado"
   reauthenticated: "Chave renovada"
   daemon_started: "Tailscale iniciado"
   tailscale_updated: "Tailscale atualizado"
@@ -195,6 +203,8 @@ success:
   done: "Pronto"
 
 errors:
+  couldnt_rename_device: "Não foi possível renomear este dispositivo"
+  couldnt_rename_account: "Não foi possível atualizar o apelido da conta"
   couldnt_reauthenticate: "Não foi possível renovar a chave"
   couldnt_start_daemon: "Não foi possível iniciar o Tailscale"
   couldnt_update_tailscale: "Não foi possível atualizar o Tailscale"

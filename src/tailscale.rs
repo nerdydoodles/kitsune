@@ -373,8 +373,20 @@ pub struct SwitchProfile {
     pub id: String,
     pub tailnet: String,
     pub account: String,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub nickname: String,
     #[serde(default)]
     pub selected: bool,
+}
+
+impl SwitchProfile {
+    pub fn display_name(&self) -> &str {
+        if self.nickname.is_empty() { &self.account } else { &self.nickname }
+    }
+
+    pub fn has_nickname(&self) -> bool {
+        !self.nickname.is_empty() && self.nickname != self.account
+    }
 }
 
 pub fn list_profiles() -> Result<Vec<SwitchProfile>> {
@@ -464,6 +476,22 @@ pub fn set_bool_pref(flag: &str, value: bool) -> Result<()> {
 
 pub fn set_exit_node(node: Option<&str>) -> Result<()> {
     let arg = format!("--exit-node={}", node.unwrap_or(""));
+    run(&["set", &arg])?;
+    Ok(())
+}
+
+pub fn is_valid_hostname(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 63 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
+pub fn set_hostname(name: &str) -> Result<()> {
+    let arg = format!("--hostname={name}");
+    run(&["set", &arg])?;
+    Ok(())
+}
+
+pub fn set_nickname(nickname: &str) -> Result<()> {
+    let arg = format!("--nickname={nickname}");
     run(&["set", &arg])?;
     Ok(())
 }
@@ -704,6 +732,36 @@ mod tests {
         assert_eq!(parse_bugreport_id("BUG-abc-20261222T000000Z-def\n"), Some("BUG-abc-20261222T000000Z-def".to_owned()));
         assert_eq!(parse_bugreport_id("warning: something\n\n  BUG-xyz  \n\n"), Some("BUG-xyz".to_owned()));
         assert_eq!(parse_bugreport_id(" \n\n"), None);
+    }
+
+    #[test]
+    fn hostnames_are_validated_as_dns_labels() {
+        assert!(is_valid_hostname("my-laptop-2"));
+        assert!(is_valid_hostname(&"a".repeat(63)));
+        assert!(!is_valid_hostname(""));
+        assert!(!is_valid_hostname(&"a".repeat(64)));
+        assert!(!is_valid_hostname("my laptop"));
+        assert!(!is_valid_hostname("laptop.local"));
+        assert!(!is_valid_hostname("notebook_1"));
+        assert!(!is_valid_hostname("café"));
+    }
+
+    #[test]
+    fn profiles_show_their_nickname_and_fall_back_to_the_account() {
+        let profiles: Vec<SwitchProfile> = serde_json::from_str(
+            r#"[
+                {"id": "1", "nickname": "Work", "tailnet": "corp.com", "account": "me@corp.com", "selected": true},
+                {"id": "2", "nickname": "me@home.com", "tailnet": "home", "account": "me@home.com"},
+                {"id": "3", "tailnet": "old", "account": "me@old.com"}
+            ]"#,
+        )
+        .unwrap();
+        assert_eq!(profiles[0].display_name(), "Work");
+        assert!(profiles[0].has_nickname());
+        assert_eq!(profiles[1].display_name(), "me@home.com");
+        assert!(!profiles[1].has_nickname());
+        assert_eq!(profiles[2].display_name(), "me@old.com");
+        assert!(!profiles[2].has_nickname());
     }
 
     #[test]

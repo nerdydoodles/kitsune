@@ -55,6 +55,8 @@ fn friendly_action_label(label: &str) -> String {
         "ping" => t!("errors.ping_failed"),
         "netcheck" => t!("errors.netcheck_failed"),
         "bugreport" => t!("errors.couldnt_create_bug_report"),
+        "hostname" => t!("errors.couldnt_rename_device"),
+        "nickname" => t!("errors.couldnt_rename_account"),
         _ => t!("errors.something_went_wrong"),
     }
     .into_owned()
@@ -76,6 +78,8 @@ fn success_message(label: &str) -> String {
         "update" => t!("success.tailscale_updated"),
         "ip-forwarding" => t!("success.ip_forwarding_enabled"),
         "bugreport" => t!("success.bug_report_copied"),
+        "hostname" => t!("success.device_renamed"),
+        "nickname" => t!("success.account_renamed"),
         _ => t!("success.done"),
     }
     .into_owned()
@@ -114,6 +118,8 @@ pub enum Action {
     RemoveProfile(String),
     SetExitNode(Option<String>),
     SetBoolPref(&'static str, bool),
+    SetHostname(String),
+    SetNickname(String),
     Ping(String),
     Netcheck,
     BugReport,
@@ -177,6 +183,14 @@ fn spawn_worker(action_rx: Receiver<Action>, event_tx: Sender<Event>) {
                     flag,
                     value,
                     tailscale::set_bool_pref(flag, value).map_err(|e| e.to_string()),
+                ),
+                Action::SetHostname(name) => Event::ActionDone(
+                    "hostname",
+                    tailscale::set_hostname(&name).map_err(|e| e.to_string()),
+                ),
+                Action::SetNickname(nickname) => Event::ActionDone(
+                    "nickname",
+                    tailscale::set_nickname(&nickname).map_err(|e| e.to_string()),
                 ),
                 Action::Ping(host) => {
                     Event::TextOutput("ping", tailscale::ping(&host).map_err(|e| e.to_string()))
@@ -267,6 +281,8 @@ pub struct KitsuneApp {
 
     pub confirm_switch: Option<SwitchProfile>,
     pub confirm_remove: Option<SwitchProfile>,
+    pub hostname_draft: Option<String>,
+    pub nickname_draft: Option<String>,
 
     pub copied_ip: Option<(String, Instant)>,
     pub peer_filter: String,
@@ -363,6 +379,8 @@ impl KitsuneApp {
             tool_run: ToolRun::None,
             confirm_switch: None,
             confirm_remove: None,
+            hostname_draft: None,
+            nickname_draft: None,
             copied_ip: None,
             peer_filter: String::new(),
             show_offline_peers: cc.storage.and_then(|s| s.get_string(STORAGE_SHOW_OFFLINE_KEY)).is_none_or(|v| v == "true"),
@@ -607,7 +625,7 @@ impl KitsuneApp {
             accounts: self
                 .profiles
                 .iter()
-                .map(|p| tray::TrayAccount { id: p.id.clone(), label: p.account.clone(), selected: p.selected })
+                .map(|p| tray::TrayAccount { id: p.id.clone(), label: p.display_name().to_owned(), selected: p.selected })
                 .collect(),
         };
         if self.tray_synced.as_ref() == Some(&state) {

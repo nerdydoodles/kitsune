@@ -19,6 +19,9 @@ subtitle:
   settings: "How this app itself behaves on this device"
 
 common:
+  rename: "Rename"
+  save: "Save"
+  cancel: "Cancel"
   loading_status: "Loading status..."
 
 sidebar:
@@ -29,6 +32,8 @@ chrome:
   no_commands: "No commands run yet."
 
 status:
+  hostname_hint: "device name"
+  hostname_invalid: "Use up to 63 letters, digits and hyphens."
   key_expiry: "Key expiry"
   key_expires_in: "in %{days} days"
   key_expires_today: "today"
@@ -109,6 +114,7 @@ preferences:
   operator_user: "Operator user: %{user}"
 
 accounts:
+  nickname_hint: "nickname (empty to reset)"
   empty: "No profiles found."
   active: "Active"
   switch: "Switch"
@@ -175,6 +181,8 @@ tray:
   quit: "Quit"
 
 success:
+  device_renamed: "Device renamed"
+  account_renamed: "Account nickname updated"
   reauthenticated: "Key renewed"
   daemon_started: "Tailscale started"
   tailscale_updated: "Tailscale updated"
@@ -195,6 +203,8 @@ success:
   done: "Done"
 
 errors:
+  couldnt_rename_device: "Couldn't rename this device"
+  couldnt_rename_account: "Couldn't update the account nickname"
   couldnt_reauthenticate: "Couldn't renew the key"
   couldnt_start_daemon: "Couldn't start Tailscale"
   couldnt_update_tailscale: "Couldn't update Tailscale"
