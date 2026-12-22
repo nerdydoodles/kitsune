@@ -48,6 +48,7 @@ pub struct Palette {
     pub success: Color32,
     pub danger: Color32,
     pub warning: Color32,
+    pub warning_soft: Color32,
     pub disabled_bg: Color32,
 }
 
@@ -68,6 +69,7 @@ impl Palette {
             success: Color32::from_rgb(0x3D, 0xBE, 0x78),
             danger: Color32::from_rgb(0xF2, 0x6B, 0x75),
             warning: Color32::from_rgb(0xE8, 0xB3, 0x39),
+            warning_soft: Color32::from_rgb(0x2E, 0x28, 0x26),
             disabled_bg: Color32::from_rgb(0x2A, 0x2A, 0x2A),
         }
     }
@@ -88,6 +90,7 @@ impl Palette {
             success: Color32::from_rgb(0x1F, 0x9D, 0x5C),
             danger: Color32::from_rgb(0xD2, 0x3C, 0x56),
             warning: Color32::from_rgb(0xAD, 0x7A, 0x0A),
+            warning_soft: Color32::from_rgba_unmultiplied(0xE8, 0xB3, 0x39, 0x16),
             disabled_bg: Color32::from_rgb(0xD8, 0xD8, 0xD8),
         }
     }
