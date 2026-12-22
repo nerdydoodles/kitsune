@@ -10,9 +10,17 @@ const COPIED_FEEDBACK: std::time::Duration = std::time::Duration::from_millis(12
 
 pub(crate) fn render(app: &mut KitsuneApp, ui: &mut egui::Ui, palette: &Palette) {
     let Some(status) = app.status.clone() else {
-        ui.label(egui::RichText::new(t!("common.loading_status")).color(palette.text_secondary));
+        match &app.status_error {
+            Some(error) => ui.label(egui::RichText::new(t!("status.couldnt_read_status", error = error)).color(palette.danger)),
+            None => ui.label(egui::RichText::new(t!("common.loading_status")).color(palette.text_secondary)),
+        };
         return;
     };
+
+    if let Some(user) = app.operator_prompt_user() {
+        operator_card(app, ui, palette, &user);
+        ui.add_space(14.0);
+    }
 
     widgets::card(palette).show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -37,10 +45,16 @@ pub(crate) fn render(app: &mut KitsuneApp, ui: &mut egui::Ui, palette: &Palette)
             } else {
                 ui.label(egui::RichText::new(t!("status.finish_login")).color(palette.text_secondary));
                 ui.hyperlink(&status.auth_url);
-                if ui.button(t!("status.open_in_browser")).clicked() {
+            }
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if !status.auth_url.is_empty() && ui.button(t!("status.open_in_browser")).clicked() {
                     let _ = open::that(&status.auth_url);
                 }
-            }
+                if app.login.is_some() && ui.button(t!("status.cancel_login")).clicked() {
+                    app.cancel_login();
+                }
+            });
         }
 
         if !status.self_.id.is_empty() {
@@ -66,6 +80,26 @@ pub(crate) fn render(app: &mut KitsuneApp, ui: &mut egui::Ui, palette: &Palette)
             }
         });
     }
+}
+
+fn operator_card(app: &mut KitsuneApp, ui: &mut egui::Ui, palette: &Palette, user: &str) {
+    widgets::card(palette).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(egui::RichText::new(t!("operator.title")).font(egui::FontId::new(15.0, family_semibold())).color(palette.text_primary));
+        ui.add_space(6.0);
+        ui.label(egui::RichText::new(t!("operator.body", user = user)).size(12.5).color(palette.text_secondary));
+        ui.add_space(4.0);
+        ui.label(egui::RichText::new(t!("operator.per_account")).size(12.5).color(palette.text_secondary));
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            if ui.add_enabled(!app.busy, egui::Button::new(t!("operator.allow"))).clicked() {
+                app.dispatch(Action::GrantOperatorPermission);
+            }
+            if ui.button(t!("operator.not_now")).clicked() {
+                app.dismiss_operator_prompt();
+            }
+        });
+    });
 }
 
 fn ip_rows(app: &mut KitsuneApp, ui: &mut egui::Ui, palette: &Palette, ips: &[String]) {

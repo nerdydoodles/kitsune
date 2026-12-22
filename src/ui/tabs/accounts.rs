@@ -9,6 +9,7 @@ use crate::widgets;
 pub(crate) fn render(app: &mut KitsuneApp, ui: &mut egui::Ui, palette: &Palette) {
     if app.profiles.is_empty() {
         empty_state(ui, palette, &t!("accounts.empty"));
+        add_account_button(app, ui);
         return;
     }
 
@@ -48,5 +49,13 @@ pub(crate) fn render(app: &mut KitsuneApp, ui: &mut egui::Ui, palette: &Palette)
             });
         });
         ui.add_space(8.0);
+    }
+    add_account_button(app, ui);
+}
+
+fn add_account_button(app: &mut KitsuneApp, ui: &mut egui::Ui) {
+    ui.add_space(4.0);
+    if ui.add_enabled(!app.busy && app.login.is_none(), egui::Button::new(t!("accounts.add"))).clicked() {
+        app.add_account();
     }
 }

@@ -41,6 +41,8 @@ status:
   waiting_auth_url: "Aguardando um link de autenticação..."
   finish_login: "Finalize o login:"
   open_in_browser: "Abrir no navegador"
+  cancel_login: "Cancelar"
+  couldnt_read_status: "Não foi possível ler o status do Tailscale: %{error}"
   log_out: "Sair da conta"
   admin_console: "Console de administração"
   health_warnings: "Avisos de saúde"
@@ -80,6 +82,7 @@ accounts:
   switch: "Trocar"
   log_in: "Entrar"
   remove: "Remover"
+  add: "Adicionar conta"
 
 tools:
   ping_title: "Ping"
@@ -110,6 +113,13 @@ modal:
   remove_verb: "Remover"
   remove_body: "Isso remove %{account} na %{tailnet} desse dispositivo. Você pode adicioná-la de volta depois fazendo login de novo."
 
+operator:
+  title: "Permitir que o Kitsune gerencie o Tailscale"
+  body: "Por padrão, só o administrador do sistema pode alterar as configurações do Tailscale. Permita que o seu usuário (%{user}) opere o Tailscale para que o Kitsune possa conectar, desconectar, escolher um exit node e alterar preferências sem pedir sua senha toda vez. Sua senha será pedida uma única vez agora."
+  per_account: "O Tailscale guarda essa permissão por conta, então cada conta que você adicionar precisa dela uma vez."
+  allow: "Permitir"
+  not_now: "Agora não"
+
 banner:
   fix_permission: "Corrigir permissão"
 
@@ -126,6 +136,7 @@ errors:
   couldnt_log_out: "Não foi possível sair da conta"
   couldnt_switch_accounts: "Não foi possível trocar de conta"
   couldnt_remove_account: "Não foi possível remover a conta"
+  couldnt_add_account: "Não foi possível adicionar a conta"
   couldnt_set_exit_node: "Não foi possível definir o exit node"
   couldnt_update_preference: "Não foi possível atualizar a preferência"
   couldnt_grant_permission: "Não foi possível conceder a permissão"

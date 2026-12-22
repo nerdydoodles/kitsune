@@ -41,6 +41,8 @@ status:
   waiting_auth_url: "Waiting for an authentication URL..."
   finish_login: "Finish logging in:"
   open_in_browser: "Open in browser"
+  cancel_login: "Cancel"
+  couldnt_read_status: "Couldn't read the Tailscale status: %{error}"
   log_out: "Log out"
   admin_console: "Admin console"
   health_warnings: "Health warnings"
@@ -80,6 +82,7 @@ accounts:
   switch: "Switch"
   log_in: "Log in"
   remove: "Remove"
+  add: "Add account"
 
 tools:
   ping_title: "Ping"
@@ -110,6 +113,13 @@ modal:
   remove_verb: "Remove"
   remove_body: "This removes %{account} on %{tailnet} from this device. You can add it back later by logging in again."
 
+operator:
+  title: "Allow Kitsune to manage Tailscale"
+  body: "By default, only the system administrator can change Tailscale's settings. Allow your user (%{user}) to operate Tailscale so Kitsune can connect, disconnect, pick an exit node and change preferences without asking for your password every time. You'll be asked for your password once now."
+  per_account: "Tailscale saves this permission per account, so each account you add needs it once."
+  allow: "Allow"
+  not_now: "Not now"
+
 banner:
   fix_permission: "Fix permission"
 
@@ -126,6 +136,7 @@ errors:
   couldnt_log_out: "Couldn't log out"
   couldnt_switch_accounts: "Couldn't switch accounts"
   couldnt_remove_account: "Couldn't remove account"
+  couldnt_add_account: "Couldn't add account"
   couldnt_set_exit_node: "Couldn't set exit node"
   couldnt_update_preference: "Couldn't update preference"
   couldnt_grant_permission: "Couldn't grant permission"

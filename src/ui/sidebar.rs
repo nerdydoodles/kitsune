@@ -55,7 +55,7 @@ fn theme_toggle(app: &mut KitsuneApp, ui: &mut egui::Ui, palette: &Palette) {
 }
 
 fn connection_card(app: &mut KitsuneApp, ui: &mut egui::Ui, palette: &Palette) {
-    let running = app.status.as_ref().is_some_and(|s| s.is_running());
+    let running = app.connection_switch_on();
     let device = app.status.as_ref().map(|s| s.self_.display_name().to_owned()).unwrap_or_default();
     let account = app.profiles.iter().find(|p| p.selected).map(|p| p.account.clone());
 
@@ -79,7 +79,11 @@ fn connection_card(app: &mut KitsuneApp, ui: &mut egui::Ui, palette: &Palette) {
                 ui.add_enabled_ui(!app.connecting, |ui| {
                     let mut on = running;
                     if widgets::toggle_switch(ui, palette, &mut on).changed() {
-                        app.dispatch_connection(if on { Action::Up } else { Action::Down });
+                        if on {
+                            app.connect();
+                        } else {
+                            app.dispatch_connection(Action::Down);
+                        }
                     }
                 });
             });
