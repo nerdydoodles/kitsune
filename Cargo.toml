@@ -24,6 +24,9 @@ open = "5"
 ksni = { version = "0.3.8", features = ["blocking"] }
 resvg = "0.50"
 rust-i18n = "4"
+# ! Already in the tree via ksni (tokio flavor); only `blocking-api` is
+# added, for desktop notifications, so this pulls in no new crates.
+zbus = { version = "5", default-features = false, features = ["tokio", "blocking-api"] }
 winit = { version = "0.30.13", default-features = false, features = ["x11"] }
 
 [profile.release]

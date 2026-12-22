@@ -2,6 +2,7 @@ use egui::Color32;
 use rust_i18n::t;
 
 use crate::app::{KitsuneApp, SUPPORTED_LOCALES};
+use crate::notify::{self, Category};
 use crate::theme::{family_medium, family_phosphor, Palette};
 use crate::ui::common::{divider, info_row, toggle_row};
 use crate::widgets;
@@ -46,6 +47,9 @@ pub(crate) fn render(app: &mut KitsuneApp, ui: &mut egui::Ui, palette: &Palette)
     });
 
     ui.add_space(14.0);
+    notifications_card(ui, palette);
+
+    ui.add_space(14.0);
     widgets::card(palette).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.label(egui::RichText::new(t!("settings.about")).font(egui::FontId::new(14.0, family_medium())).color(palette.text_primary));
@@ -57,6 +61,37 @@ pub(crate) fn render(app: &mut KitsuneApp, ui: &mut egui::Ui, palette: &Palette)
         ui.add_space(8.0);
         if sponsor_button(ui, palette).clicked() {
             let _ = open::that("https://github.com/sponsors/cesardonascimento");
+        }
+    });
+}
+
+fn notifications_card(ui: &mut egui::Ui, palette: &Palette) {
+    widgets::card(palette).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(
+            egui::RichText::new(t!("settings.notifications"))
+                .font(egui::FontId::new(14.0, family_medium()))
+                .color(palette.text_primary),
+        );
+        ui.add_space(10.0);
+        for (i, category) in Category::ALL.into_iter().enumerate() {
+            if i > 0 {
+                divider(ui, palette);
+            }
+            let (title, subtitle) = match category {
+                Category::Connection => (t!("settings.notify_connection_title"), t!("settings.notify_connection_subtitle")),
+                Category::ExitNodeLost => (t!("settings.notify_exit_node_title"), t!("settings.notify_exit_node_subtitle")),
+                Category::KeyExpiring => (t!("settings.notify_key_expiry_title"), t!("settings.notify_key_expiry_subtitle")),
+                Category::HealthWarning => (t!("settings.notify_health_title"), t!("settings.notify_health_subtitle")),
+                Category::PeerOnline => (t!("settings.notify_peers_title"), t!("settings.notify_peers_subtitle")),
+                Category::FileReceived => (t!("settings.notify_files_title"), t!("settings.notify_files_subtitle")),
+            };
+            toggle_row(ui, palette, &title, &subtitle, None, |ui| {
+                let mut v = notify::is_enabled(category);
+                if widgets::toggle_switch(ui, palette, &mut v).changed() {
+                    notify::set_enabled(category, v);
+                }
+            });
         }
     });
 }

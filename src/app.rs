@@ -8,7 +8,7 @@ use rust_i18n::t;
 use crate::tailscale::{self, Interactive, LogLine, Prefs, Status, SwitchProfile};
 use crate::theme::{self, Palette, Theme};
 use crate::widgets::logo;
-use crate::{autostart, tray};
+use crate::{autostart, notify, tray};
 
 const STORAGE_THEME_KEY: &str = "theme";
 const STORAGE_MINIMIZE_TO_TRAY_KEY: &str = "minimize_to_tray_on_close";
@@ -16,6 +16,7 @@ const STORAGE_LOCALE_KEY: &str = "locale";
 const STORAGE_LAST_EXIT_NODE_KEY: &str = "last_exit_node";
 const STORAGE_SHOW_OFFLINE_KEY: &str = "show_offline_peers";
 const TERMINAL_LOG_CAP: usize = 300;
+const NOTIFY_QUIET_AFTER_ACTION: Duration = Duration::from_secs(5);
 
 pub const SUPPORTED_LOCALES: [(&str, &str); 2] = [("en", "English"), ("pt-BR", "Português")];
 
@@ -278,6 +279,9 @@ pub struct KitsuneApp {
     pub exit_node_suggestion: Option<String>,
     force_quit: bool,
     pending_hide_frames: u8,
+    window_focused: bool,
+    notify_quiet_until: Instant,
+    key_expiry_warned: HashSet<String>,
 }
 
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
@@ -322,6 +326,12 @@ impl KitsuneApp {
                 .storage
                 .and_then(|s| s.get_string(STORAGE_MINIMIZE_TO_TRAY_KEY))
                 .is_some_and(|s| s == "true");
+
+        for category in notify::Category::ALL {
+            if let Some(value) = cc.storage.and_then(|s| s.get_string(category.storage_key())) {
+                notify::set_enabled(category, value == "true");
+            }
+        }
 
         let app = Self {
             action_tx,
@@ -369,6 +379,9 @@ impl KitsuneApp {
             exit_node_suggestion: None,
             force_quit: false,
             pending_hide_frames: if start_minimized { START_MINIMIZED_HIDE_AFTER_FRAMES } else { 0 },
+            window_focused: false,
+            notify_quiet_until: Instant::now(),
+            key_expiry_warned: HashSet::new(),
         };
         app.send(Action::RefreshStatus);
         app.send(Action::RefreshPrefs);
@@ -386,6 +399,7 @@ impl KitsuneApp {
         }
         self.busy = true;
         self.last_message = None;
+        self.quiet_notifications();
         self.send(action);
     }
 
@@ -451,6 +465,7 @@ impl KitsuneApp {
 
     fn start_login(&mut self, label: &'static str, args: &[&str], return_to: Option<String>) {
         self.abandon_login();
+        self.quiet_notifications();
         self.last_message = None;
         match Interactive::spawn(args) {
             Ok(process) => {
@@ -504,6 +519,24 @@ impl KitsuneApp {
             }
         }
         self.dispatch(Action::SetBoolPref(flag, value));
+    }
+
+    fn quiet_notifications(&mut self) {
+        self.notify_quiet_until = Instant::now() + NOTIFY_QUIET_AFTER_ACTION;
+    }
+
+    fn notify_status_changes(&mut self, next: &Status) {
+        let Some(prev) = &self.status else { return };
+        let user_initiated =
+            self.busy || self.connecting || self.login.is_some() || Instant::now() < self.notify_quiet_until;
+        let changes =
+            notify::status_changes(prev, next, user_initiated, tailscale::unix_now(), &mut self.key_expiry_warned);
+        if self.window_focused {
+            return;
+        }
+        for n in changes {
+            notify::send(n.category, &n.title, &n.body);
+        }
     }
 
     fn report(&mut self, label: &str, result: Result<(), String>) {
@@ -632,6 +665,7 @@ impl KitsuneApp {
                         if let Some(active) = status.active_exit_node() {
                             self.last_exit_node = Some(active.display_name().to_owned());
                         }
+                        self.notify_status_changes(&status);
                         self.status = Some(status);
                         self.status_error = None;
                     }
@@ -655,6 +689,7 @@ impl KitsuneApp {
                 }
                 Event::ActionDone(label, result) => {
                     self.busy = false;
+                    self.quiet_notifications();
                     if (label == "up" || label == "down") && result.is_err() {
                         self.settle_connection();
                     }
@@ -666,6 +701,7 @@ impl KitsuneApp {
                 }
                 Event::PrefDone(flag, value, result) => {
                     self.busy = false;
+                    self.quiet_notifications();
                     match result {
                         Ok(()) => self.show_message(pref_success_message(flag, value), false),
                         Err(e) => self.show_message(format!("{}: {e}", friendly_action_label("pref")), true),
@@ -675,6 +711,7 @@ impl KitsuneApp {
                 Event::LoginDone(label, process, result) => {
                     if self.login.as_ref().is_some_and(|l| Arc::ptr_eq(&l.process, &process)) {
                         self.login = None;
+                        self.quiet_notifications();
                         self.report(label, result);
                         self.refresh_all();
                     }
@@ -730,6 +767,7 @@ impl KitsuneApp {
 
 impl eframe::App for KitsuneApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.window_focused = ctx.input(|i| i.viewport().focused.unwrap_or(false));
         self.tick();
 
         if self.pending_hide_frames > 0 {
@@ -791,6 +829,9 @@ impl eframe::App for KitsuneApp {
         storage.set_string(STORAGE_LOCALE_KEY, rust_i18n::locale().to_string());
         storage.set_string(STORAGE_SHOW_OFFLINE_KEY, self.show_offline_peers.to_string());
         storage.set_string(STORAGE_LAST_EXIT_NODE_KEY, self.last_exit_node.clone().unwrap_or_default());
+        for category in notify::Category::ALL {
+            storage.set_string(category.storage_key(), notify::is_enabled(category).to_string());
+        }
     }
 }
 
