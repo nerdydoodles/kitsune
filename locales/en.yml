@@ -147,6 +147,13 @@ tools:
   copy_bug_report_id: "Copy bug report ID"
 
 settings:
+  taildrop: "Files (Taildrop)"
+  receive_files_title: "Receive files"
+  receive_files_subtitle: "Save files sent to this device from your tailnet while connected"
+  receive_folder_title: "Save to"
+  receive_folder_hint: "Folder path"
+  open_folder: "Open folder"
+  change_folder: "Change…"
   start_at_login_title: "Start at login"
   start_at_login_subtitle: "Launch automatically when you log in, minimized to the tray"
   minimize_to_tray_title: "Close button minimizes to tray"
@@ -187,13 +194,6 @@ notifications:
   peer_offline_body: "%{name} went offline."
   file_received_title: "File received"
   file_received_body: "Saved %{file} to %{folder}."
-  taildrop: "Files (Taildrop)"
-  receive_files_title: "Receive files"
-  receive_files_subtitle: "Save files sent to this device from your tailnet while connected"
-  receive_folder_title: "Save to"
-  receive_folder_hint: "Folder path"
-  open_folder: "Open folder"
-  change_folder: "Change…"
 
 modal:
   cancel: "Cancel"

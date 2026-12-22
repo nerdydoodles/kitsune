@@ -147,6 +147,13 @@ tools:
   copy_bug_report_id: "Copiar ID do relatório de bug"
 
 settings:
+  taildrop: "Arquivos (Taildrop)"
+  receive_files_title: "Receber arquivos"
+  receive_files_subtitle: "Salvar arquivos enviados a este dispositivo pela tailnet enquanto conectado"
+  receive_folder_title: "Salvar em"
+  receive_folder_hint: "Caminho da pasta"
+  open_folder: "Abrir pasta"
+  change_folder: "Alterar…"
   start_at_login_title: "Iniciar no login"
   start_at_login_subtitle: "Inicia automaticamente quando você faz login, minimizado na bandeja"
   minimize_to_tray_title: "Botão de fechar minimiza para a bandeja"
@@ -187,13 +194,6 @@ notifications:
   peer_offline_body: "%{name} ficou offline."
   file_received_title: "Arquivo recebido"
   file_received_body: "%{file} foi salvo em %{folder}."
-  taildrop: "Arquivos (Taildrop)"
-  receive_files_title: "Receber arquivos"
-  receive_files_subtitle: "Salvar arquivos enviados a este dispositivo pela tailnet enquanto conectado"
-  receive_folder_title: "Salvar em"
-  receive_folder_hint: "Caminho da pasta"
-  open_folder: "Abrir pasta"
-  change_folder: "Alterar…"
 
 modal:
   cancel: "Cancelar"
