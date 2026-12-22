@@ -198,8 +198,13 @@ actual English output, which must keep matching regardless of UI locale.
 "Tailnet" itself stays an untranslated loanword even in the Portuguese file.
 
 **Adding a new CLI-backed action:** add the CLI wrapper in `tailscale.rs`, a
-new `Action` variant + its match arm in `spawn_worker` (`app.rs`), and a
-`friendly_action_label` entry for its failure banner.
+new `Action` variant + its match arm in `spawn_worker` (`app.rs`), a
+`friendly_action_label` entry for its failure banner, and a
+`success_message` entry for its success banner — every user-triggered
+action reports its outcome either way (success banners auto-dismiss after
+a few seconds, errors stay until closed). Pref toggles go through
+`Event::PrefDone` and `pref_success_message` instead, which names the pref
+and its new state.
 
 **Adding a new tab:** add a `Tab` variant in `app.rs`, a `tabs/<name>.rs`
 with a `render` function, a `mod` line in `tabs/mod.rs`, a title/subtitle arm

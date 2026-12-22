@@ -131,6 +131,20 @@ tray:
   exit_nodes: "Exit nodes"
   quit: "Sair"
 
+success:
+  connected: "Conectado"
+  disconnected: "Desconectado"
+  logged_out: "Você saiu da conta"
+  switched_account: "Conta trocada"
+  account_removed: "Conta removida"
+  account_added: "Login concluído"
+  exit_node_set: "Exit node atualizado"
+  exit_node_off: "Exit node desativado"
+  permission_granted: "Permissão concedida"
+  pref_on: "%{name}: ativado"
+  pref_off: "%{name}: desativado"
+  done: "Pronto"
+
 errors:
   couldnt_connect: "Não foi possível conectar"
   couldnt_disconnect: "Não foi possível desconectar"
