@@ -43,6 +43,18 @@ status:
   open_in_browser: "Open in browser"
   cancel_login: "Cancel"
   accept_routes: "Accept routes"
+  health_connect: "Connect"
+  health_log_in: "Log in"
+  health_update: "Update Tailscale"
+  health_exit_node_off: "Turn off exit node"
+  health_exit_node_auto: "Use the recommended exit node"
+  health_disable_stateful_filtering: "Turn off stateful filtering"
+  health_enable_snat: "Turn on SNAT for subnet routes"
+  health_enable_sync: "Turn on syncing"
+  health_enable_ip_forwarding: "Turn on IP forwarding"
+  health_open_browser: "Open browser"
+  health_copy_sign_command: "Copy the sign command"
+  health_learn_more: "Learn more"
   couldnt_read_status: "Couldn't read the Tailscale status: %{error}"
   log_out: "Log out"
   admin_console: "Admin console"
@@ -62,6 +74,9 @@ exit_node:
   no_candidates_help: "On another device in this tailnet, run `tailscale set --advertise-exit-node`, then approve it in the admin console if your tailnet requires that."
 
 preferences:
+  stateful_filtering_title: "Stateful filtering"
+  snat_subnet_routes_title: "SNAT for subnet routes"
+  sync_title: "Control plane syncing"
   loading: "Loading preferences..."
   accept_dns_title: "Accept DNS configuration"
   accept_dns_subtitle: "Use DNS settings from the admin console"
@@ -114,11 +129,18 @@ modal:
   remove_verb: "Remove"
   remove_body: "This removes %{account} on %{tailnet} from this device. You can add it back later by logging in again."
 
+daemon:
+  title: "Tailscale isn't running"
+  body: "Kitsune can't reach the Tailscale service (tailscaled) on this computer. Start it to connect; you'll be asked for your password. Kitsune keeps checking and picks it up as soon as it's running."
+  start: "Start Tailscale"
+
 operator:
   title: "Allow Kitsune to manage Tailscale"
   body: "By default, only the system administrator can change Tailscale's settings. Allow your user (%{user}) to operate Tailscale so Kitsune can connect, disconnect, pick an exit node and change preferences without asking for your password every time. You'll be asked for your password once now."
   per_account: "Tailscale saves this permission per account, so each account you add needs it once."
   allow: "Allow"
+  terminal_hint: "Prefer the terminal? Run:"
+  fallback_hint: "If that doesn't work, this one does:"
   not_now: "Not now"
 
 banner:
@@ -132,6 +154,10 @@ tray:
   quit: "Quit"
 
 success:
+  daemon_started: "Tailscale started"
+  tailscale_updated: "Tailscale updated"
+  ip_forwarding_enabled: "IP forwarding turned on"
+  copied: "Copied to the clipboard"
   connected: "Connected"
   disconnected: "Disconnected"
   logged_out: "Logged out"
@@ -146,6 +172,10 @@ success:
   done: "Done"
 
 errors:
+  couldnt_start_daemon: "Couldn't start Tailscale"
+  couldnt_update_tailscale: "Couldn't update Tailscale"
+  couldnt_enable_ip_forwarding: "Couldn't turn on IP forwarding"
+  daemon_not_responding: "Tailscale isn't responding (the command took too long and was stopped)"
   couldnt_connect: "Couldn't connect"
   couldnt_disconnect: "Couldn't disconnect"
   couldnt_log_out: "Couldn't log out"

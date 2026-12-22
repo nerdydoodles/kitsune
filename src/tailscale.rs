@@ -43,6 +43,16 @@ fn log_command(command: String, success: bool, output: String) {
     }
 }
 
+fn read_pipe_in_background<R: Read + Send + 'static>(pipe: Option<R>) -> std::thread::JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut buffer = Vec::new();
+        if let Some(mut pipe) = pipe {
+            let _ = pipe.read_to_end(&mut buffer);
+        }
+        buffer
+    })
+}
+
 pub fn is_installed() -> bool {
     host_command(BIN)
         .arg("version")
@@ -51,12 +61,54 @@ pub fn is_installed() -> bool {
         .unwrap_or(false)
 }
 
+const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
+
 fn run(args: &[&str]) -> Result<String> {
+    run_with_timeout(args, DEFAULT_TIMEOUT)
+}
+
+pub struct TimedOut;
+
+impl std::fmt::Display for TimedOut {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&t!("errors.daemon_not_responding"))
+    }
+}
+
+// ! A hung `tailscaled` makes every CLI call block forever, and every call
+// goes through the one serial worker -- without a deadline a single stuck
+// call freezes every later action and refresh. The child is killed instead.
+fn run_with_timeout(args: &[&str], timeout: Duration) -> Result<String> {
     let command = format!("tailscale {}", args.join(" "));
-    let output = host_command(BIN)
+    let mut child = host_command(BIN)
         .args(args)
-        .output()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .with_context(|| format!("failed to execute `{command}`"))?;
+
+    let stdout_reader = read_pipe_in_background(child.stdout.take());
+    let stderr_reader = read_pipe_in_background(child.stderr.take());
+    let deadline = std::time::Instant::now() + timeout;
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            let message = TimedOut.to_string();
+            log_command(command, false, message.clone());
+            bail!("{message}");
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    };
+    let output = std::process::Output {
+        status,
+        stdout: stdout_reader.join().unwrap_or_default(),
+        stderr: stderr_reader.join().unwrap_or_default(),
+    };
 
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
     if output.status.success() {
@@ -153,6 +205,8 @@ pub struct PeerStatus {
     pub host_name: String,
     #[serde(rename = "DNSName")]
     pub dns_name: String,
+    #[serde(rename = "PublicKey", default)]
+    pub public_key: String,
     #[serde(rename = "OS")]
     pub os: String,
     #[serde(rename = "TailscaleIPs", default, deserialize_with = "null_as_default")]
@@ -183,27 +237,74 @@ pub fn get_status() -> Result<Status> {
     serde_json::from_str(&out).context("failed to parse `tailscale status --json`")
 }
 
+// ! Field names are `tailscale get --json`'s (the same names as `tailscale
+// set` flags, stable CLI since 1.102.1); the aliases are the older
+// `tailscale debug prefs` names, kept for daemons without `get`.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct Prefs {
-    #[serde(rename = "ExitNodeAllowLANAccess", default)]
+    #[serde(rename = "exit-node-allow-lan-access", alias = "ExitNodeAllowLANAccess", default)]
     pub exit_node_allow_lan_access: bool,
-    #[serde(rename = "CorpDNS", default)]
+    #[serde(rename = "accept-dns", alias = "CorpDNS", default)]
     pub accept_dns: bool,
-    #[serde(rename = "RouteAll", default)]
+    #[serde(rename = "accept-routes", alias = "RouteAll", default)]
     pub accept_routes: bool,
-    #[serde(rename = "RunSSH", default)]
+    #[serde(rename = "ssh", alias = "RunSSH", default)]
     pub run_ssh: bool,
-    #[serde(rename = "RunWebClient", default)]
+    #[serde(rename = "webclient", alias = "RunWebClient", default)]
     pub run_webclient: bool,
-    #[serde(rename = "ShieldsUp", default)]
+    #[serde(rename = "shields-up", alias = "ShieldsUp", default)]
     pub shields_up: bool,
-    #[serde(rename = "OperatorUser", default)]
+    #[serde(rename = "operator", alias = "OperatorUser", default, deserialize_with = "null_as_default")]
     pub operator_user: String,
+    #[serde(rename = "login-server", alias = "ControlURL", default, deserialize_with = "null_as_default")]
+    pub control_url: String,
+}
+
+const TAILSCALE_CONTROL_URLS: [&str; 2] = ["https://controlplane.tailscale.com", "https://login.tailscale.com"];
+
+impl Prefs {
+    pub fn uses_custom_control_server(&self) -> bool {
+        let url = self.control_url.trim_end_matches('/');
+        !url.is_empty() && !TAILSCALE_CONTROL_URLS.contains(&url)
+    }
+
+    // ! A bare `tailscale up` keeps the profile's control server, but any
+    // `up` with flags resets it to Tailscale's unless `--login-server` is
+    // repeated, failing on Headscale accounts with "can't change
+    // --login-server without --force-reauth".
+    pub fn login_server_arg(&self) -> Option<String> {
+        self.uses_custom_control_server().then(|| format!("--login-server={}", self.control_url))
+    }
+}
+
+// ! `tailscale get` doesn't report the control server, so this one field
+// still comes from `debug prefs`; failing to read it just means "assume
+// Tailscale's own servers".
+fn control_url_from_debug_prefs() -> Option<String> {
+    #[derive(Deserialize)]
+    struct ControlOnly {
+        #[serde(rename = "ControlURL", default)]
+        control_url: String,
+    }
+    let out = run(&["debug", "prefs"]).ok()?;
+    serde_json::from_str::<ControlOnly>(&out).ok().map(|p| p.control_url)
 }
 
 pub fn get_prefs() -> Result<Prefs> {
-    let out = run(&["debug", "prefs"])?;
-    serde_json::from_str(&out).context("failed to parse `tailscale debug prefs`")
+    match run(&["get", "--json"]) {
+        Ok(out) => {
+            let mut prefs: Prefs = serde_json::from_str(&out).context("failed to parse `tailscale get --json`")?;
+            if prefs.control_url.is_empty() {
+                prefs.control_url = control_url_from_debug_prefs().unwrap_or_default();
+            }
+            Ok(prefs)
+        }
+        Err(e) if e.to_string().contains("unknown subcommand") => {
+            let out = run(&["debug", "prefs"])?;
+            serde_json::from_str(&out).context("failed to parse `tailscale debug prefs`")
+        }
+        Err(e) => Err(e),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -220,8 +321,10 @@ pub fn list_profiles() -> Result<Vec<SwitchProfile>> {
     serde_json::from_str(&out).context("failed to parse `tailscale switch --list --json`")
 }
 
+const CONNECTION_TIMEOUT: Duration = Duration::from_secs(30);
+
 pub fn switch_to(id: &str) -> Result<()> {
-    run(&["switch", id])?;
+    run_with_timeout(&["switch", id], CONNECTION_TIMEOUT)?;
     Ok(())
 }
 
@@ -231,17 +334,17 @@ pub fn remove_profile(id: &str) -> Result<()> {
 }
 
 pub fn up() -> Result<()> {
-    run(&["up"])?;
+    run_with_timeout(&["up"], CONNECTION_TIMEOUT)?;
     Ok(())
 }
 
 pub fn down() -> Result<()> {
-    run(&["down"])?;
+    run_with_timeout(&["down"], CONNECTION_TIMEOUT)?;
     Ok(())
 }
 
 pub fn logout() -> Result<()> {
-    run(&["logout"])?;
+    run_with_timeout(&["logout"], CONNECTION_TIMEOUT)?;
     Ok(())
 }
 
@@ -305,11 +408,46 @@ pub fn set_exit_node(node: Option<&str>) -> Result<()> {
 }
 
 pub fn ping(host: &str) -> Result<String> {
-    run(&["ping", "--c", "4", host])
+    run_with_timeout(&["ping", "--c", "4", host], Duration::from_secs(30))
 }
 
 pub fn netcheck() -> Result<String> {
-    run(&["netcheck"])
+    run_with_timeout(&["netcheck"], Duration::from_secs(30))
+}
+
+pub fn is_daemon_unreachable(message: &str) -> bool {
+    let message = message.to_lowercase();
+    message.contains("failed to connect to local tailscale daemon") || message.contains("failed to connect to local tailscaled")
+}
+
+fn pkexec(args: &[&str]) -> Result<()> {
+    let command = format!("pkexec {}", args.join(" "));
+    let output = host_command("pkexec").args(args).output().with_context(|| format!("failed to execute `{command}`"))?;
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+    log_command(command.clone(), output.status.success(), stderr.clone());
+    if output.status.success() {
+        Ok(())
+    } else {
+        bail!("{command}: {stderr}");
+    }
+}
+
+pub fn update() -> Result<()> {
+    pkexec(&[BIN, "update", "--yes"])
+}
+
+// ! Same file and keys Tailscale's own subnet-router docs use
+// (https://tailscale.com/kb/1019/subnets), so it persists across reboots.
+pub fn enable_ip_forwarding() -> Result<()> {
+    pkexec(&[
+        "sh",
+        "-c",
+        "printf 'net.ipv4.ip_forward = 1\nnet.ipv6.conf.all.forwarding = 1\n' > /etc/sysctl.d/99-tailscale.conf && sysctl -p /etc/sysctl.d/99-tailscale.conf",
+    ])
+}
+
+pub fn start_daemon() -> Result<()> {
+    pkexec(&["systemctl", "start", "tailscaled"])
 }
 
 pub fn is_operator_permission_error(message: &str) -> bool {
@@ -320,24 +458,9 @@ pub fn current_user() -> Option<String> {
     std::env::var("USER").ok().filter(|u| !u.is_empty())
 }
 
-pub fn is_accept_routes_warning(message: &str) -> bool {
-    message.contains("advertising routes") && message.contains("--accept-routes is false")
-}
-
 pub fn grant_operator_permission() -> Result<()> {
     let user = current_user().context("$USER is not set")?;
-    let arg = format!("--operator={user}");
-    let output = host_command("pkexec")
-        .args([BIN, "set", &arg])
-        .output()
-        .context("failed to execute `pkexec tailscale set --operator=...`")?;
-
-    if output.status.success() {
-        Ok(())
-    } else {
-        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-        bail!("pkexec tailscale set --operator={user}: {}", stderr.trim());
-    }
+    pkexec(&[BIN, "set", &format!("--operator={user}")])
 }
 
 #[cfg(test)]
@@ -349,6 +472,7 @@ mod tests {
             id: host_name.to_owned(),
             host_name: host_name.to_owned(),
             dns_name: dns_name.to_owned(),
+            public_key: String::new(),
             os: "linux".to_owned(),
             tailscale_ips: ips.iter().map(|s| s.to_string()).collect(),
             online,
@@ -445,9 +569,37 @@ mod tests {
     }
 
     #[test]
-    fn is_accept_routes_warning_matches_the_daemon_health_message() {
-        assert!(is_accept_routes_warning("Some peers are advertising routes but --accept-routes is false"));
-        assert!(!is_accept_routes_warning("Tailscale is stopped."));
+    fn is_daemon_unreachable_matches_both_cli_wordings() {
+        assert!(is_daemon_unreachable(
+            "Failed to connect to local Tailscale daemon for /localapi/v0/prefs; not running? Error: dial unix /run/tailscale/tailscaled.sock: connect: no such file or directory"
+        ));
+        assert!(is_daemon_unreachable("failed to connect to local tailscaled; it doesn't appear to be running"));
+        assert!(!is_daemon_unreachable("Access denied: prefs write access denied"));
+    }
+
+    #[test]
+    fn custom_control_servers_get_their_login_server_repeated() {
+        let saas = Prefs { control_url: "https://controlplane.tailscale.com".into(), ..Default::default() };
+        assert!(!saas.uses_custom_control_server());
+        assert_eq!(saas.login_server_arg(), None);
+
+        let unknown = Prefs::default();
+        assert!(!unknown.uses_custom_control_server());
+
+        let headscale = Prefs { control_url: "https://hs.example.com".into(), ..Default::default() };
+        assert!(headscale.uses_custom_control_server());
+        assert_eq!(headscale.login_server_arg().as_deref(), Some("--login-server=https://hs.example.com"));
+    }
+
+    #[test]
+    fn prefs_parse_both_get_json_and_debug_prefs() {
+        let from_get: Prefs = serde_json::from_str(r#"{"accept-dns": true, "accept-routes": true, "ssh": false, "operator": "cesar"}"#).unwrap();
+        assert!(from_get.accept_dns && from_get.accept_routes && !from_get.run_ssh);
+        assert_eq!(from_get.operator_user, "cesar");
+
+        let from_debug: Prefs = serde_json::from_str(r#"{"CorpDNS": false, "RouteAll": true, "OperatorUser": "cesar"}"#).unwrap();
+        assert!(!from_debug.accept_dns && from_debug.accept_routes);
+        assert_eq!(from_debug.operator_user, "cesar");
     }
 
     #[test]
