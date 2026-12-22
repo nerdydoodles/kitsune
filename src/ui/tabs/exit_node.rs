@@ -2,6 +2,7 @@ use egui::{Align, Color32, CursorIcon, Layout, Rounding, Stroke};
 use rust_i18n::t;
 
 use crate::app::{Action, KitsuneApp};
+use crate::tailscale;
 use crate::theme::{family_medium, Palette};
 use crate::widgets;
 
@@ -11,11 +12,25 @@ pub(crate) fn render(app: &mut KitsuneApp, ui: &mut egui::Ui, palette: &Palette)
         return;
     };
     let current = status.active_exit_node().map(|p| p.display_name().to_owned());
+    let auto = app.prefs.as_ref().is_some_and(|p| p.uses_auto_exit_node());
+    let candidates = status.exit_node_candidates();
 
-    selectable_row(app, ui, palette, current.is_none(), &t!("exit_node.none_title"), &t!("exit_node.none_subtitle"), |app| {
+    selectable_row(app, ui, palette, current.is_none() && !auto, &t!("exit_node.none_title"), &t!("exit_node.none_subtitle"), |app| {
         app.dispatch(Action::SetExitNode(None));
     });
     ui.add_space(8.0);
+
+    if !candidates.is_empty() {
+        let auto_subtitle = match (auto, current.as_deref(), app.exit_node_suggestion.as_deref()) {
+            (true, Some(using), _) => t!("exit_node.auto_using", name = using),
+            (_, _, Some(suggested)) => t!("exit_node.auto_suggested", name = suggested),
+            _ => t!("exit_node.auto_subtitle"),
+        };
+        selectable_row(app, ui, palette, auto, &t!("exit_node.auto_title"), &auto_subtitle, |app| {
+            app.dispatch(Action::SetExitNode(Some(tailscale::AUTO_EXIT_NODE.to_owned())));
+        });
+        ui.add_space(8.0);
+    }
 
     if let Some(prefs) = app.prefs.clone() {
         widgets::card(palette).show(ui, |ui| {
@@ -36,7 +51,6 @@ pub(crate) fn render(app: &mut KitsuneApp, ui: &mut egui::Ui, palette: &Palette)
         ui.add_space(8.0);
     }
 
-    let candidates = status.exit_node_candidates();
     if candidates.is_empty() {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 5.0;
@@ -45,7 +59,7 @@ pub(crate) fn render(app: &mut KitsuneApp, ui: &mut egui::Ui, palette: &Palette)
         });
     } else {
         for peer in candidates {
-            let selected = current.as_deref() == Some(peer.display_name());
+            let selected = !auto && current.as_deref() == Some(peer.display_name());
             let host = peer.display_name().to_owned();
             let ip = peer.primary_ip().to_owned();
             let host_for_click = host.clone();

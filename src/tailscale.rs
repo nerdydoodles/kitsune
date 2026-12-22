@@ -1,8 +1,10 @@
 use std::collections::HashMap;
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read};
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
@@ -14,7 +16,7 @@ const BIN: &str = "tailscale";
 // ! Under Flatpak, `tailscale`/`pkexec` live on the host, outside the
 // sandbox -- `flatpak-spawn --host` reaches them instead of calling them
 // directly, which would just fail with "No such file or directory".
-fn host_command(bin: &str) -> Command {
+pub fn host_command(bin: &str) -> Command {
     if std::env::var_os("FLATPAK_ID").is_some() {
         let mut command = Command::new("flatpak-spawn");
         command.args(["--host", "--", bin]);
@@ -217,9 +219,109 @@ pub struct PeerStatus {
     pub exit_node: bool,
     #[serde(rename = "ExitNodeOption", default)]
     pub exit_node_option: bool,
+    #[serde(rename = "KeyExpiry", default)]
+    pub key_expiry: Option<String>,
+    #[serde(rename = "Expired", default)]
+    pub expired: bool,
+    #[serde(rename = "TaildropTarget", default)]
+    pub taildrop_target: i64,
+    #[serde(rename = "NoFileSharingReason", default, deserialize_with = "null_as_default")]
+    pub no_file_sharing_reason: String,
+}
+
+// ! `ipnstate.TaildropTargetStatus` values. `tailscale file cp` itself refuses
+// every value except Available (and Offline, which it tries anyway); the
+// daemon never fills `NoFileSharingReason`, so the reason comes from here.
+const TAILDROP_TARGET_AVAILABLE: i64 = 1;
+
+fn taildrop_target_reason(target: i64) -> String {
+    match target {
+        TAILDROP_TARGET_AVAILABLE => "".into(),
+        2 => t!("peers.send_reason_no_netmap"),
+        3 => t!("peers.send_reason_not_running"),
+        4 => t!("peers.send_reason_missing_cap"),
+        5 => t!("peers.send_reason_offline"),
+        6 => t!("peers.send_reason_no_peer_info"),
+        7 => t!("peers.send_reason_unsupported_os"),
+        8 => t!("peers.send_reason_no_peer_api"),
+        9 => t!("peers.send_reason_other_user"),
+        _ => t!("peers.send_reason_unknown"),
+    }
+    .into_owned()
+}
+
+pub fn unix_now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+// ! Only needs the date and time of the RFC 3339 timestamps `status --json`
+// emits (`2027-06-19T15:42:15Z`, optionally with fractional seconds or an
+// offset); a whole date-time crate for this one field isn't worth it.
+fn parse_rfc3339_unix(value: &str) -> Option<i64> {
+    let (date, rest) = value.split_once('T')?;
+    let mut date = date.split('-').map(|p| p.parse::<i64>().ok());
+    let (year, month, day) = (date.next()??, date.next()??, date.next()??);
+    let time_end = rest.find(['Z', '+', '-', '.']).unwrap_or(rest.len());
+    let mut time = rest[..time_end].split(':').map(|p| p.parse::<i64>().ok());
+    let (hour, minute, second) = (time.next()??, time.next()??, time.next()??);
+    let offset = match rest.rfind(['+', '-']).filter(|&i| i >= time_end) {
+        Some(i) => {
+            let sign = if rest.as_bytes()[i] == b'-' { -1 } else { 1 };
+            let (h, m) = rest[i + 1..].split_once(':')?;
+            sign * (h.parse::<i64>().ok()? * 3600 + m.parse::<i64>().ok()? * 60)
+        }
+        None => 0,
+    };
+    let (y, m) = if month <= 2 { (year - 1, month + 9) } else { (year, month - 3) };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * m + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146097 + doe - 719468;
+    Some(days * 86400 + hour * 3600 + minute * 60 + second - offset)
 }
 
 impl PeerStatus {
+    pub fn can_receive_files(&self) -> bool {
+        self.taildrop_target == TAILDROP_TARGET_AVAILABLE
+    }
+
+    pub fn no_file_sharing_reason(&self) -> Option<String> {
+        if self.can_receive_files() {
+            None
+        } else if !self.no_file_sharing_reason.is_empty() {
+            Some(self.no_file_sharing_reason.clone())
+        } else {
+            Some(taildrop_target_reason(self.taildrop_target))
+        }
+    }
+
+    pub fn file_target(&self) -> &str {
+        match self.primary_ip() {
+            "" => self.display_name(),
+            ip => ip,
+        }
+    }
+
+    pub fn key_expires_in_days(&self, now_unix: i64) -> Option<i64> {
+        let expiry = parse_rfc3339_unix(self.key_expiry.as_deref()?)?;
+        let left = expiry - now_unix;
+        Some(if left <= 0 { -1 } else { (left + 86399) / 86400 })
+    }
+
+    pub fn magic_dns_name(&self) -> &str {
+        self.dns_name.trim_end_matches('.')
+    }
+
+    pub fn matches(&self, query: &str) -> bool {
+        let query = query.trim().to_lowercase();
+        query.is_empty()
+            || [self.display_name(), self.magic_dns_name(), self.os.as_str()]
+                .into_iter()
+                .chain(self.tailscale_ips.iter().map(String::as_str))
+                .any(|field| field.to_lowercase().contains(&query))
+    }
+
     pub fn primary_ip(&self) -> &str {
         self.tailscale_ips.first().map(|s| s.as_str()).unwrap_or("")
     }
@@ -258,14 +360,26 @@ pub struct Prefs {
     pub operator_user: String,
     #[serde(rename = "login-server", alias = "ControlURL", default, deserialize_with = "null_as_default")]
     pub control_url: String,
+    #[serde(rename = "exit-node", default, deserialize_with = "null_as_default")]
+    pub exit_node: String,
 }
+
+pub const AUTO_EXIT_NODE: &str = "auto:any";
 
 const TAILSCALE_CONTROL_URLS: [&str; 2] = ["https://controlplane.tailscale.com", "https://login.tailscale.com"];
 
 impl Prefs {
+    pub fn uses_auto_exit_node(&self) -> bool {
+        self.exit_node.starts_with("auto:")
+    }
+
     pub fn uses_custom_control_server(&self) -> bool {
         let url = self.control_url.trim_end_matches('/');
         !url.is_empty() && !TAILSCALE_CONTROL_URLS.contains(&url)
+    }
+
+    pub fn custom_control_server_host(&self) -> Option<&str> {
+        self.uses_custom_control_server().then(|| control_url_host(&self.control_url))
     }
 
     // ! A bare `tailscale up` keeps the profile's control server, but any
@@ -275,6 +389,16 @@ impl Prefs {
     pub fn login_server_arg(&self) -> Option<String> {
         self.uses_custom_control_server().then(|| format!("--login-server={}", self.control_url))
     }
+}
+
+fn control_url_host(url: &str) -> &str {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    rest.split('/').next().unwrap_or(rest)
+}
+
+pub fn is_valid_control_url(url: &str) -> bool {
+    let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"));
+    rest.is_some_and(|rest| !control_url_host(rest).is_empty() && !rest.contains(char::is_whitespace))
 }
 
 // ! `tailscale get` doesn't report the control server, so this one field
@@ -312,8 +436,20 @@ pub struct SwitchProfile {
     pub id: String,
     pub tailnet: String,
     pub account: String,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub nickname: String,
     #[serde(default)]
     pub selected: bool,
+}
+
+impl SwitchProfile {
+    pub fn display_name(&self) -> &str {
+        if self.nickname.is_empty() { &self.account } else { &self.nickname }
+    }
+
+    pub fn has_nickname(&self) -> bool {
+        !self.nickname.is_empty() && self.nickname != self.account
+    }
 }
 
 pub fn list_profiles() -> Result<Vec<SwitchProfile>> {
@@ -395,6 +531,112 @@ impl Interactive {
     }
 }
 
+const SEND_FILES_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+
+pub fn send_files(target: &str, files: &[PathBuf]) -> Result<()> {
+    let files: Vec<String> = files.iter().map(|f| f.to_string_lossy().into_owned()).collect();
+    let destination = format!("{target}:");
+    let mut args = vec!["file", "cp"];
+    args.extend(files.iter().map(String::as_str));
+    args.push(&destination);
+    run_with_timeout(&args, SEND_FILES_TIMEOUT)?;
+    Ok(())
+}
+
+// ! `tailscale file get --wait --loop` never returns: it runs as its own
+// supervised child, like `Interactive`, so it can't occupy the serial worker.
+// `--verbose` is what makes it print one line per file it saves.
+pub struct FileReceiver {
+    folder: PathBuf,
+    child: Mutex<Child>,
+    exited: Arc<AtomicBool>,
+    stopping: Arc<AtomicBool>,
+}
+
+impl FileReceiver {
+    pub fn spawn(folder: &Path, on_file: impl Fn(String) + Send + 'static) -> Result<Self> {
+        let folder_arg = folder.to_string_lossy().into_owned();
+        let args = ["file", "get", "--wait", "--loop", "--verbose", "--conflict=rename", folder_arg.as_str()];
+        let command = format!("tailscale {}", args.join(" "));
+        let spawned = std::fs::create_dir_all(folder)
+            .with_context(|| format!("failed to create {folder_arg}"))
+            .and_then(|()| {
+                host_command(BIN)
+                    .args(args)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .spawn()
+                    .with_context(|| format!("failed to execute `{command}`"))
+            });
+        let mut child = spawned.inspect_err(|e| log_command(command.clone(), false, e.to_string()))?;
+
+        let stdout = child.stdout.take();
+        let stderr_reader = read_pipe_in_background(child.stderr.take());
+        let child = Mutex::new(child);
+        let exited = Arc::new(AtomicBool::new(false));
+        let stopping = Arc::new(AtomicBool::new(false));
+        let receiver = Self { folder: folder.to_owned(), child, exited: exited.clone(), stopping: stopping.clone() };
+
+        std::thread::spawn(move || {
+            let mut output = String::new();
+            if let Some(stdout) = stdout {
+                for line in BufReader::new(stdout).lines().map_while(std::result::Result::ok) {
+                    match parse_received_file(&line) {
+                        Some(name) => on_file(name),
+                        None if !line.trim().trim_start_matches("waiting for file...").is_empty() => {
+                            output.push_str(&line);
+                            output.push('\n');
+                        }
+                        None => {}
+                    }
+                }
+            }
+            let stderr = String::from_utf8_lossy(&stderr_reader.join().unwrap_or_default()).into_owned();
+            exited.store(true, Ordering::SeqCst);
+            if !stopping.load(Ordering::SeqCst) {
+                log_command(command, false, format!("{output}{stderr}"));
+            }
+        });
+        Ok(receiver)
+    }
+
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
+
+    pub fn has_exited(&self) -> bool {
+        self.exited.load(Ordering::SeqCst)
+    }
+
+    pub fn stop(&self) {
+        self.stopping.store(true, Ordering::SeqCst);
+        let mut child = self.child.lock().unwrap();
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
+// ! Matches `tailscale file get --verbose`'s `wrote <name> as <path> (<n>
+// bytes)`. `waiting for file...` has no trailing newline, so it can prefix
+// the same line. Returns the saved file's name, which `--conflict=rename`
+// may have changed from the sender's (`photo (1).jpg`).
+fn parse_received_file(line: &str) -> Option<String> {
+    let mut line = line.trim();
+    while let Some(rest) = line.strip_prefix("waiting for file...") {
+        line = rest;
+    }
+    let rest = line.strip_prefix("wrote ")?;
+    let rest = rest.strip_suffix(" bytes)")?;
+    let (rest, _size) = rest.rsplit_once(" (")?;
+    let (sent_name, written_path) = match rest.rsplit_once(" as /") {
+        Some((name, path)) => (name, format!("/{path}")),
+        None => rest.rsplit_once(" as ").map(|(name, path)| (name, path.to_owned()))?,
+    };
+    let written_name = Path::new(&written_path).file_name().map(|n| n.to_string_lossy().into_owned());
+    Some(written_name.unwrap_or_else(|| sent_name.to_owned()))
+}
+
 pub fn set_bool_pref(flag: &str, value: bool) -> Result<()> {
     let arg = format!("--{flag}={value}");
     run(&["set", &arg])?;
@@ -407,12 +649,48 @@ pub fn set_exit_node(node: Option<&str>) -> Result<()> {
     Ok(())
 }
 
+pub fn is_valid_hostname(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 63 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
+pub fn set_hostname(name: &str) -> Result<()> {
+    let arg = format!("--hostname={name}");
+    run(&["set", &arg])?;
+    Ok(())
+}
+
+pub fn set_nickname(nickname: &str) -> Result<()> {
+    let arg = format!("--nickname={nickname}");
+    run(&["set", &arg])?;
+    Ok(())
+}
+
+pub fn suggest_exit_node() -> Result<Option<String>> {
+    let out = run(&["exit-node", "suggest"])?;
+    Ok(parse_exit_node_suggestion(&out))
+}
+
+fn parse_exit_node_suggestion(out: &str) -> Option<String> {
+    let name = out.lines().find_map(|line| line.strip_prefix("Suggested exit node:"))?.trim();
+    let name = name.split('.').next().unwrap_or(name);
+    (!name.is_empty()).then(|| name.to_owned())
+}
+
 pub fn ping(host: &str) -> Result<String> {
     run_with_timeout(&["ping", "--c", "4", host], Duration::from_secs(30))
 }
 
 pub fn netcheck() -> Result<String> {
     run_with_timeout(&["netcheck"], Duration::from_secs(30))
+}
+
+pub fn bugreport() -> Result<String> {
+    let out = run_with_timeout(&["bugreport"], Duration::from_secs(60))?;
+    parse_bugreport_id(&out).context("`tailscale bugreport` printed no ID")
+}
+
+fn parse_bugreport_id(out: &str) -> Option<String> {
+    out.trim().lines().map(str::trim).rfind(|line| !line.is_empty()).map(str::to_owned)
 }
 
 pub fn is_daemon_unreachable(message: &str) -> bool {
@@ -478,6 +756,10 @@ mod tests {
             online,
             exit_node: exit_active,
             exit_node_option: exit_option,
+            key_expiry: None,
+            expired: false,
+            taildrop_target: 0,
+            no_file_sharing_reason: String::new(),
         }
     }
 
@@ -578,6 +860,83 @@ mod tests {
     }
 
     #[test]
+    fn peer_search_matches_name_dns_ip_and_os() {
+        let p = peer("Laptop", "laptop.tail1234.ts.net.", &["100.64.0.7"], true, false, false);
+        assert!(p.matches(""));
+        assert!(p.matches("LAP"));
+        assert!(p.matches("tail1234"));
+        assert!(p.matches("100.64.0"));
+        assert!(p.matches("linux"));
+        assert!(!p.matches("phone"));
+        assert_eq!(p.magic_dns_name(), "laptop.tail1234.ts.net");
+    }
+
+    #[test]
+    fn rfc3339_timestamps_parse_to_unix_seconds() {
+        assert_eq!(parse_rfc3339_unix("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(parse_rfc3339_unix("2027-06-19T15:42:15Z"), Some(1_813_419_735));
+        assert_eq!(parse_rfc3339_unix("2027-06-19T15:42:15.123456789Z"), Some(1_813_419_735));
+        assert_eq!(parse_rfc3339_unix("2027-06-19T12:42:15-03:00"), Some(1_813_419_735));
+        assert_eq!(parse_rfc3339_unix("not a date"), None);
+    }
+
+    #[test]
+    fn key_expiry_counts_whole_days_left() {
+        let mut me = peer("me", "me.ts.net.", &[], true, false, false);
+        assert_eq!(me.key_expires_in_days(0), None);
+        me.key_expiry = Some("1970-01-11T12:00:00Z".to_owned());
+        assert_eq!(me.key_expires_in_days(0), Some(11));
+        assert_eq!(me.key_expires_in_days(10 * 86400 + 43_199), Some(1));
+        assert_eq!(me.key_expires_in_days(11 * 86400), Some(-1));
+    }
+
+    #[test]
+    fn exit_node_suggestion_is_parsed_to_its_short_name() {
+        assert_eq!(
+            parse_exit_node_suggestion("Suggested exit node: router.example.ts.net.\nTo accept this suggestion, use `tailscale set --exit-node=router.example.ts.net.`.\n"),
+            Some("router".to_owned())
+        );
+        assert_eq!(parse_exit_node_suggestion("No exit node suggestion is available.\n"), None);
+    }
+
+    #[test]
+    fn bugreport_id_is_the_last_non_empty_line() {
+        assert_eq!(parse_bugreport_id("BUG-abc-20261222T000000Z-def\n"), Some("BUG-abc-20261222T000000Z-def".to_owned()));
+        assert_eq!(parse_bugreport_id("warning: something\n\n  BUG-xyz  \n\n"), Some("BUG-xyz".to_owned()));
+        assert_eq!(parse_bugreport_id(" \n\n"), None);
+    }
+
+    #[test]
+    fn hostnames_are_validated_as_dns_labels() {
+        assert!(is_valid_hostname("my-laptop-2"));
+        assert!(is_valid_hostname(&"a".repeat(63)));
+        assert!(!is_valid_hostname(""));
+        assert!(!is_valid_hostname(&"a".repeat(64)));
+        assert!(!is_valid_hostname("my laptop"));
+        assert!(!is_valid_hostname("laptop.local"));
+        assert!(!is_valid_hostname("notebook_1"));
+        assert!(!is_valid_hostname("café"));
+    }
+
+    #[test]
+    fn profiles_show_their_nickname_and_fall_back_to_the_account() {
+        let profiles: Vec<SwitchProfile> = serde_json::from_str(
+            r#"[
+                {"id": "1", "nickname": "Work", "tailnet": "corp.com", "account": "me@corp.com", "selected": true},
+                {"id": "2", "nickname": "me@home.com", "tailnet": "home", "account": "me@home.com"},
+                {"id": "3", "tailnet": "old", "account": "me@old.com"}
+            ]"#,
+        )
+        .unwrap();
+        assert_eq!(profiles[0].display_name(), "Work");
+        assert!(profiles[0].has_nickname());
+        assert_eq!(profiles[1].display_name(), "me@home.com");
+        assert!(!profiles[1].has_nickname());
+        assert_eq!(profiles[2].display_name(), "me@old.com");
+        assert!(!profiles[2].has_nickname());
+    }
+
+    #[test]
     fn custom_control_servers_get_their_login_server_repeated() {
         let saas = Prefs { control_url: "https://controlplane.tailscale.com".into(), ..Default::default() };
         assert!(!saas.uses_custom_control_server());
@@ -589,6 +948,25 @@ mod tests {
         let headscale = Prefs { control_url: "https://hs.example.com".into(), ..Default::default() };
         assert!(headscale.uses_custom_control_server());
         assert_eq!(headscale.login_server_arg().as_deref(), Some("--login-server=https://hs.example.com"));
+    }
+
+    #[test]
+    fn control_urls_must_be_http_or_https_with_a_host() {
+        assert!(is_valid_control_url("https://hs.example.com"));
+        assert!(is_valid_control_url("http://10.0.0.5:8080/"));
+        assert!(!is_valid_control_url(""));
+        assert!(!is_valid_control_url("hs.example.com"));
+        assert!(!is_valid_control_url("https://"));
+        assert!(!is_valid_control_url("ftp://hs.example.com"));
+        assert!(!is_valid_control_url("https://hs.example .com"));
+    }
+
+    #[test]
+    fn custom_control_server_host_is_only_shown_for_custom_servers() {
+        let headscale = Prefs { control_url: "https://hs.example.com:8443/path".into(), ..Default::default() };
+        assert_eq!(headscale.custom_control_server_host(), Some("hs.example.com:8443"));
+        let saas = Prefs { control_url: "https://controlplane.tailscale.com".into(), ..Default::default() };
+        assert_eq!(saas.custom_control_server_host(), None);
     }
 
     #[test]
@@ -609,5 +987,48 @@ mod tests {
         ));
         assert!(!is_operator_permission_error("Access denied: some other error"));
         assert!(!is_operator_permission_error("prefs write access denied, but no access line"));
+    }
+
+    #[test]
+    fn received_file_lines_parse_to_the_saved_name() {
+        assert_eq!(parse_received_file("wrote photo.jpg as /home/me/Downloads/photo.jpg (2048 bytes)"), Some("photo.jpg".to_owned()));
+        assert_eq!(
+            parse_received_file("waiting for file...waiting for file...wrote photo.jpg as /home/me/Downloads/photo (1).jpg (2048 bytes)"),
+            Some("photo (1).jpg".to_owned())
+        );
+        assert_eq!(
+            parse_received_file("wrote notes as of today.txt as /tmp/in/notes as of today.txt (5 bytes)"),
+            Some("notes as of today.txt".to_owned())
+        );
+        assert_eq!(parse_received_file("waiting for file..."), None);
+        assert_eq!(parse_received_file("moved 1/1 files"), None);
+    }
+
+    #[test]
+    fn only_available_taildrop_targets_can_receive_files() {
+        let mut p = peer("phone", "phone.ts.net.", &["100.64.0.3"], true, false, false);
+        assert!(!p.can_receive_files());
+        assert!(p.no_file_sharing_reason().is_some());
+
+        p.taildrop_target = TAILDROP_TARGET_AVAILABLE;
+        assert!(p.can_receive_files());
+        assert_eq!(p.no_file_sharing_reason(), None);
+
+        for target in [2, 3, 4, 5, 6, 7, 8, 9, 42] {
+            p.taildrop_target = target;
+            assert!(!p.can_receive_files());
+            assert!(!p.no_file_sharing_reason().unwrap_or_default().is_empty());
+        }
+
+        p.no_file_sharing_reason = "custom".to_owned();
+        assert_eq!(p.no_file_sharing_reason().as_deref(), Some("custom"));
+    }
+
+    #[test]
+    fn taildrop_fields_parse_from_status_json() {
+        let json = r#"{"ID": "n1", "HostName": "a", "DNSName": "", "OS": "linux", "TaildropTarget": 1, "NoFileSharingReason": null}"#;
+        let p: PeerStatus = serde_json::from_str(json).unwrap();
+        assert!(p.can_receive_files());
+        assert_eq!(p.file_target(), "a");
     }
 }

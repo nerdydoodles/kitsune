@@ -4,22 +4,56 @@ use ksni::menu::{CheckmarkItem, MenuItem, StandardItem, SubMenu};
 use ksni::blocking::TrayMethods;
 use rust_i18n::t;
 
+use crate::theme;
+use crate::tailscale::AUTO_EXIT_NODE;
 use crate::widgets::logo;
 
 pub enum TrayCommand {
     ToggleConnection,
-    SetExitNode(String),
+    SetExitNode(Option<String>),
+    SwitchProfile(String),
     Quit,
+}
+
+#[derive(Clone, Default, PartialEq)]
+pub struct TrayAccount {
+    pub id: String,
+    pub label: String,
+    pub selected: bool,
+}
+
+#[derive(Clone, Default, PartialEq)]
+pub struct TrayState {
+    pub connected: bool,
+    pub busy: bool,
+    pub exit_node: Option<String>,
+    pub auto_exit_node: bool,
+    pub last_exit_node: Option<String>,
+    pub exit_node_candidates: Vec<String>,
+    pub accounts: Vec<TrayAccount>,
 }
 
 pub struct AppTray {
     restore_tx: Sender<()>,
     command_tx: Sender<TrayCommand>,
     ctx: egui::Context,
-    pub connected: bool,
-    pub busy: bool,
-    pub exit_node: Option<String>,
-    pub exit_node_candidates: Vec<String>,
+    pub state: TrayState,
+}
+
+impl AppTray {
+    fn send(&self, command: TrayCommand) {
+        let _ = self.command_tx.send(command);
+        self.ctx.request_repaint();
+    }
+}
+
+fn checkmark(label: String, checked: bool, command: impl Fn() -> TrayCommand + Send + 'static) -> MenuItem<AppTray> {
+    MenuItem::Checkmark(CheckmarkItem {
+        label,
+        checked,
+        activate: Box::new(move |tray: &mut AppTray| tray.send(command())),
+        ..Default::default()
+    })
 }
 
 impl ksni::Tray for AppTray {
@@ -32,8 +66,9 @@ impl ksni::Tray for AppTray {
     }
 
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
-        let pattern = if self.connected { logo::Pattern::Signature } else { logo::Pattern::Muted };
-        vec![kitsune_icon(22, pattern), kitsune_icon(44, pattern)]
+        let pattern = if self.state.connected { logo::Pattern::Signature } else { logo::Pattern::Muted };
+        let color = if self.state.connected && self.state.exit_node.is_some() { theme::ACCENT_RGB } else { TRAY_ICON_RGB };
+        vec![kitsune_icon(22, pattern, color), kitsune_icon(44, pattern, color)]
     }
 
     // ! Hands off to `App::update` via `restore_tx` instead of calling
@@ -46,7 +81,7 @@ impl ksni::Tray for AppTray {
 
     fn tool_tip(&self) -> ksni::ToolTip {
         let title = "Kitsune".to_owned();
-        let description = match (&self.connected, &self.exit_node) {
+        let description = match (&self.state.connected, &self.state.exit_node) {
             (true, Some(name)) => format!("{}: {name}", t!("status.exit_node")),
             (true, None) => t!("status.state_connected").into_owned(),
             (false, _) => t!("status.state_disconnected").into_owned(),
@@ -55,7 +90,8 @@ impl ksni::Tray for AppTray {
     }
 
     fn menu(&self) -> Vec<MenuItem<Self>> {
-        let connection_label = if self.connected { t!("tray.disconnect") } else { t!("tray.connect") };
+        let state = &self.state;
+        let connection_label = if state.connected { t!("tray.disconnect") } else { t!("tray.connect") };
         let mut items = vec![
             StandardItem {
                 label: t!("tray.open").into_owned(),
@@ -67,61 +103,56 @@ impl ksni::Tray for AppTray {
             }
             .into(),
         ];
-        if self.connected && self.exit_node_candidates.len() >= 2 {
-            items.push(
-                SubMenu {
-                    label: t!("tray.exit_nodes").into_owned(),
-                    submenu: self
-                        .exit_node_candidates
-                        .iter()
-                        .map(|name| {
-                            let checked = self.exit_node.as_deref() == Some(name.as_str());
-                            let name_for_click = name.clone();
-                            MenuItem::Checkmark(CheckmarkItem {
-                                label: name.clone(),
-                                checked,
-                                activate: Box::new(move |tray: &mut AppTray| {
-                                    let _ = tray
-                                        .command_tx
-                                        .send(TrayCommand::SetExitNode(name_for_click.clone()));
-                                    tray.ctx.request_repaint();
-                                }),
-                                ..Default::default()
-                            })
-                        })
-                        .collect(),
-                    ..Default::default()
-                }
-                .into(),
-            );
-        } else if let Some(name) = self.connected.then_some(self.exit_node.as_deref()).flatten() {
-            items.push(
-                StandardItem {
-                    label: format!("{}: {name}", t!("status.exit_node")),
-                    enabled: false,
-                    ..Default::default()
-                }
-                .into(),
-            );
+        if state.connected && !state.exit_node_candidates.is_empty() {
+            let none_checked = state.exit_node.is_none() && !state.auto_exit_node;
+            let mut submenu = vec![
+                checkmark(t!("exit_node.none_title").into_owned(), none_checked, || TrayCommand::SetExitNode(None)),
+                checkmark(t!("exit_node.auto_title").into_owned(), state.auto_exit_node, || {
+                    TrayCommand::SetExitNode(Some(AUTO_EXIT_NODE.to_owned()))
+                }),
+                MenuItem::Separator,
+            ];
+            submenu.extend(state.exit_node_candidates.iter().map(|name| {
+                let checked = !state.auto_exit_node && state.exit_node.as_deref() == Some(name.as_str());
+                let name = name.clone();
+                checkmark(name.clone(), checked, move || TrayCommand::SetExitNode(Some(name.clone())))
+            }));
+            items.push(SubMenu { label: t!("tray.exit_nodes").into_owned(), submenu, ..Default::default() }.into());
+            if let Some(last) = state.last_exit_node.clone().filter(|_| state.exit_node.is_none() && !state.auto_exit_node) {
+                let label = t!("tray.use_last_exit_node", name = last).into_owned();
+                items.push(
+                    StandardItem {
+                        label,
+                        activate: Box::new(move |tray: &mut AppTray| tray.send(TrayCommand::SetExitNode(Some(last.clone())))),
+                        ..Default::default()
+                    }
+                    .into(),
+                );
+            }
+        }
+        if state.accounts.len() >= 2 {
+            let submenu = state
+                .accounts
+                .iter()
+                .map(|account| {
+                    let id = account.id.clone();
+                    checkmark(account.label.clone(), account.selected, move || TrayCommand::SwitchProfile(id.clone()))
+                })
+                .collect();
+            items.push(SubMenu { label: t!("tray.accounts").into_owned(), submenu, ..Default::default() }.into());
         }
         items.extend([
             StandardItem {
                 label: connection_label.into_owned(),
-                enabled: !self.busy,
-                activate: Box::new(|tray: &mut AppTray| {
-                    let _ = tray.command_tx.send(TrayCommand::ToggleConnection);
-                    tray.ctx.request_repaint();
-                }),
+                enabled: !state.busy,
+                activate: Box::new(|tray: &mut AppTray| tray.send(TrayCommand::ToggleConnection)),
                 ..Default::default()
             }
             .into(),
             MenuItem::Separator,
             StandardItem {
                 label: t!("tray.quit").into_owned(),
-                activate: Box::new(|tray: &mut AppTray| {
-                    let _ = tray.command_tx.send(TrayCommand::Quit);
-                    tray.ctx.request_repaint();
-                }),
+                activate: Box::new(|tray: &mut AppTray| tray.send(TrayCommand::Quit)),
                 ..Default::default()
             }
             .into(),
@@ -130,8 +161,10 @@ impl ksni::Tray for AppTray {
     }
 }
 
-fn kitsune_icon(size: u32, pattern: logo::Pattern) -> ksni::Icon {
-    let rgba = logo::rgba(size, (0xE9, 0xE7, 0xF2), pattern);
+const TRAY_ICON_RGB: (u8, u8, u8) = (0xE9, 0xE7, 0xF2);
+
+fn kitsune_icon(size: u32, pattern: logo::Pattern, color: (u8, u8, u8)) -> ksni::Icon {
+    let rgba = logo::rgba(size, color, pattern);
     let mut data = Vec::with_capacity(rgba.len());
     for &[r, g, b, a] in rgba.as_chunks::<4>().0 {
         data.extend_from_slice(&[a, r, g, b]);
@@ -148,10 +181,7 @@ pub fn spawn(
         restore_tx,
         command_tx,
         ctx,
-        connected: false,
-        busy: false,
-        exit_node: None,
-        exit_node_candidates: Vec::new(),
+        state: TrayState::default(),
     };
     // ! Flatpak's sandbox won't let the tray own its usual well-known D-Bus
     // name -- this still registers the tray, just via the connection's own

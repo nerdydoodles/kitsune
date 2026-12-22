@@ -19,6 +19,9 @@ subtitle:
   settings: "Como o próprio app se comporta nesse dispositivo"
 
 common:
+  rename: "Renomear"
+  save: "Salvar"
+  cancel: "Cancelar"
   loading_status: "Carregando status..."
 
 sidebar:
@@ -29,6 +32,18 @@ chrome:
   no_commands: "Nenhum comando executado ainda."
 
 status:
+  key_expires_soon_title: "A chave deste dispositivo expira em %{days} dias"
+  key_expires_today_title: "A chave deste dispositivo expira hoje"
+  key_expired_title: "A chave deste dispositivo expirou"
+  key_expired_body: "Ele está fora da tailnet até você fazer login de novo."
+  hostname_hint: "nome do dispositivo"
+  hostname_invalid: "Use até 63 letras, números e hífens."
+  key_expiry: "Expiração da chave"
+  key_expires_in: "em %{days} dias"
+  key_expires_today: "hoje"
+  key_expired: "expirada"
+  key_expiry_warning: "Renove agora para ele não cair da tailnet. As conexões continuam enquanto você faz login."
+  reauthenticate: "Reautenticar"
   state: "Estado"
   state_connected: "Conectado"
   state_disconnected: "Desconectado"
@@ -61,11 +76,31 @@ status:
   health_warnings: "Avisos de saúde"
 
 peers:
+  search_hint: "Buscar por nome, IP ou SO"
+  show_offline: "Mostrar offline"
+  no_matches: "Nenhum peer encontrado."
+  magic_dns: "MagicDNS"
+  os: "SO"
+  key_expired_tag: "chave expirada"
   empty: "Nenhum peer nessa tailnet ainda."
   ping: "Ping"
   exit_node_tag: "exit node"
+  send_file: "Enviar arquivo"
+  send_reason_no_netmap: "Este dispositivo ainda não tem o mapa da tailnet."
+  send_reason_not_running: "Este dispositivo não está conectado à tailnet."
+  send_reason_missing_cap: "O Taildrop não está ativado nesta tailnet."
+  send_reason_offline: "Este peer está offline."
+  send_reason_no_peer_info: "Este peer não é conhecido o suficiente para receber arquivos."
+  send_reason_unsupported_os: "O sistema operacional deste peer não recebe arquivos."
+  send_reason_no_peer_api: "Este peer não está aceitando arquivos."
+  send_reason_other_user: "Este peer pertence a outro usuário, então não pode receber arquivos."
+  send_reason_unknown: "O Tailscale não informou se este peer pode receber arquivos."
 
 exit_node:
+  auto_title: "Automático"
+  auto_subtitle: "O Tailscale escolhe o melhor exit node para você"
+  auto_suggested: "O Tailscale escolhe o melhor exit node para você (agora: %{name})"
+  auto_using: "O Tailscale escolhe o melhor exit node para você (usando %{name})"
   none_title: "Nenhum"
   none_subtitle: "Conexão direta, sem exit node"
   allow_lan_title: "Permitir acesso à rede local"
@@ -93,6 +128,11 @@ preferences:
   operator_user: "Operator user: %{user}"
 
 accounts:
+  use_custom_server: "Usar um servidor personalizado"
+  custom_server_hint: "https://headscale.example.com"
+  custom_server_help: "Para Headscale ou outro servidor de controle auto-hospedado."
+  custom_server_invalid: "Digite uma URL começando com https:// ou http://"
+  nickname_hint: "apelido (vazio para redefinir)"
   empty: "Nenhum perfil encontrado."
   active: "Ativa"
   switch: "Trocar"
@@ -106,8 +146,18 @@ tools:
   run: "Executar"
   netcheck_title: "Verificação de rede"
   run_netcheck: "Rodar netcheck"
+  bug_report_title: "Relatório de bug"
+  bug_report_body: "Gera um ID que permite ao suporte da Tailscale encontrar os logs deste dispositivo. Inclua-o ao falar com o suporte ou abrir uma issue."
+  copy_bug_report_id: "Copiar ID do relatório de bug"
 
 settings:
+  taildrop: "Arquivos (Taildrop)"
+  receive_files_title: "Receber arquivos"
+  receive_files_subtitle: "Salvar arquivos enviados a este dispositivo pela tailnet enquanto conectado"
+  receive_folder_title: "Salvar em"
+  receive_folder_hint: "Caminho da pasta"
+  open_folder: "Abrir pasta"
+  change_folder: "Alterar…"
   start_at_login_title: "Iniciar no login"
   start_at_login_subtitle: "Inicia automaticamente quando você faz login, minimizado na bandeja"
   minimize_to_tray_title: "Botão de fechar minimiza para a bandeja"
@@ -117,6 +167,37 @@ settings:
   sponsor: "Patrocinar esse projeto"
   language: "Idioma"
   language_subtitle: "Troca o idioma da interface do app"
+  notifications: "Notificações"
+  notify_connection_title: "Mudanças de conexão"
+  notify_connection_subtitle: "Quando o Tailscale desconecta ou reconecta sozinho"
+  notify_exit_node_title: "Exit node perdido"
+  notify_exit_node_subtitle: "Quando o exit node em uso fica offline ou desaparece"
+  notify_key_expiry_title: "Chave expirando"
+  notify_key_expiry_subtitle: "Quando a chave deste dispositivo expira em até 7 dias"
+  notify_health_title: "Avisos de saúde"
+  notify_health_subtitle: "Quando o Tailscale relata um novo problema"
+  notify_peers_title: "Dispositivos online e offline"
+  notify_peers_subtitle: "Quando outro dispositivo da sua Tailnet fica online ou offline"
+  notify_files_title: "Arquivos recebidos"
+  notify_files_subtitle: "Quando alguém envia um arquivo para você pelo Taildrop"
+
+notifications:
+  connected_title: "Conectado"
+  connected_body: "O Tailscale reconectou à sua Tailnet."
+  disconnected_title: "Desconectado"
+  disconnected_body: "O Tailscale perdeu a conexão com a sua Tailnet."
+  exit_node_lost_title: "Exit node indisponível"
+  exit_node_lost_body: "O exit node %{name} ficou offline ou não está mais disponível."
+  key_expiring_title: "Chave expirando em breve"
+  key_expiring_body: "A chave deste dispositivo expira em %{days} dias. Reautentique para continuar conectado."
+  key_expiring_today_body: "A chave deste dispositivo expira hoje. Reautentique para continuar conectado."
+  health_title: "Aviso do Tailscale"
+  peer_online_title: "Dispositivo online"
+  peer_online_body: "%{name} está online."
+  peer_offline_title: "Dispositivo offline"
+  peer_offline_body: "%{name} ficou offline."
+  file_received_title: "Arquivo recebido"
+  file_received_body: "%{file} foi salvo em %{folder}."
 
 modal:
   cancel: "Cancelar"
@@ -147,6 +228,8 @@ banner:
   fix_permission: "Corrigir permissão"
 
 tray:
+  accounts: "Contas"
+  use_last_exit_node: "Usar %{name} de novo"
   open: "Abrir Kitsune"
   connect: "Conectar"
   disconnect: "Desconectar"
@@ -154,6 +237,9 @@ tray:
   quit: "Sair"
 
 success:
+  device_renamed: "Dispositivo renomeado"
+  account_renamed: "Apelido da conta atualizado"
+  reauthenticated: "Chave renovada"
   daemon_started: "Tailscale iniciado"
   tailscale_updated: "Tailscale atualizado"
   ip_forwarding_enabled: "Encaminhamento de IP ativado"
@@ -169,9 +255,15 @@ success:
   permission_granted: "Permissão concedida"
   pref_on: "%{name}: ativado"
   pref_off: "%{name}: desativado"
+  bug_report_copied: "ID do relatório de bug copiado"
   done: "Pronto"
+  files_sent: "Arquivos enviados"
+  file_received: "%{name} recebido"
 
 errors:
+  couldnt_rename_device: "Não foi possível renomear este dispositivo"
+  couldnt_rename_account: "Não foi possível atualizar o apelido da conta"
+  couldnt_reauthenticate: "Não foi possível renovar a chave"
   couldnt_start_daemon: "Não foi possível iniciar o Tailscale"
   couldnt_update_tailscale: "Não foi possível atualizar o Tailscale"
   couldnt_enable_ip_forwarding: "Não foi possível ativar o encaminhamento de IP"
@@ -187,5 +279,8 @@ errors:
   couldnt_grant_permission: "Não foi possível conceder a permissão"
   ping_failed: "O ping falhou"
   netcheck_failed: "A verificação de rede falhou"
+  couldnt_create_bug_report: "Não foi possível criar o relatório de bug"
   something_went_wrong: "Algo deu errado"
   couldnt_update_startup_setting: "Não foi possível atualizar a configuração de inicialização: %{error}"
+  couldnt_send_files: "Não foi possível enviar os arquivos"
+  no_file_picker: "Nenhum seletor de arquivos encontrado. Instale o zenity ou o kdialog para escolher arquivos e pastas."

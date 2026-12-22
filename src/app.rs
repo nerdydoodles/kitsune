@@ -1,19 +1,27 @@
 use std::collections::{HashSet, VecDeque};
+use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use rust_i18n::t;
 
-use crate::tailscale::{self, Interactive, LogLine, Prefs, Status, SwitchProfile};
+use crate::taildrop::{self, Pick};
+use crate::tailscale::{self, FileReceiver, Interactive, LogLine, Prefs, Status, SwitchProfile};
 use crate::theme::{self, Palette, Theme};
 use crate::widgets::logo;
-use crate::{autostart, tray};
+use crate::{autostart, notify, tray};
 
 const STORAGE_THEME_KEY: &str = "theme";
 const STORAGE_MINIMIZE_TO_TRAY_KEY: &str = "minimize_to_tray_on_close";
 const STORAGE_LOCALE_KEY: &str = "locale";
+const STORAGE_LAST_EXIT_NODE_KEY: &str = "last_exit_node";
+const STORAGE_SHOW_OFFLINE_KEY: &str = "show_offline_peers";
+const STORAGE_RECEIVE_FILES_KEY: &str = "taildrop_receive_files";
+const STORAGE_RECEIVE_FOLDER_KEY: &str = "taildrop_receive_folder";
+const FILE_RECEIVER_RETRY: Duration = Duration::from_secs(30);
 const TERMINAL_LOG_CAP: usize = 300;
+const NOTIFY_QUIET_AFTER_ACTION: Duration = Duration::from_secs(5);
 
 pub const SUPPORTED_LOCALES: [(&str, &str); 2] = [("en", "English"), ("pt-BR", "Português")];
 
@@ -43,6 +51,7 @@ fn friendly_action_label(label: &str) -> String {
         "switch" => t!("errors.couldnt_switch_accounts"),
         "remove-account" => t!("errors.couldnt_remove_account"),
         "add-account" => t!("errors.couldnt_add_account"),
+        "reauth" => t!("errors.couldnt_reauthenticate"),
         "exit-node" | "exit-node-off" => t!("errors.couldnt_set_exit_node"),
         "pref" => t!("errors.couldnt_update_preference"),
         "operator" => t!("errors.couldnt_grant_permission"),
@@ -51,6 +60,10 @@ fn friendly_action_label(label: &str) -> String {
         "ip-forwarding" => t!("errors.couldnt_enable_ip_forwarding"),
         "ping" => t!("errors.ping_failed"),
         "netcheck" => t!("errors.netcheck_failed"),
+        "send-files" => t!("errors.couldnt_send_files"),
+        "bugreport" => t!("errors.couldnt_create_bug_report"),
+        "hostname" => t!("errors.couldnt_rename_device"),
+        "nickname" => t!("errors.couldnt_rename_account"),
         _ => t!("errors.something_went_wrong"),
     }
     .into_owned()
@@ -64,12 +77,17 @@ fn success_message(label: &str) -> String {
         "switch" => t!("success.switched_account"),
         "remove-account" => t!("success.account_removed"),
         "add-account" => t!("success.account_added"),
+        "reauth" => t!("success.reauthenticated"),
         "exit-node" => t!("success.exit_node_set"),
         "exit-node-off" => t!("success.exit_node_off"),
         "operator" => t!("success.permission_granted"),
         "start-daemon" => t!("success.daemon_started"),
         "update" => t!("success.tailscale_updated"),
         "ip-forwarding" => t!("success.ip_forwarding_enabled"),
+        "send-files" => t!("success.files_sent"),
+        "bugreport" => t!("success.bug_report_copied"),
+        "hostname" => t!("success.device_renamed"),
+        "nickname" => t!("success.account_renamed"),
         _ => t!("success.done"),
     }
     .into_owned()
@@ -108,12 +126,22 @@ pub enum Action {
     RemoveProfile(String),
     SetExitNode(Option<String>),
     SetBoolPref(&'static str, bool),
+    SetHostname(String),
+    SetNickname(String),
     Ping(String),
     Netcheck,
+    BugReport,
     GrantOperatorPermission,
+    SuggestExitNode,
     StartDaemon,
     UpdateTailscale,
     EnableIpForwarding,
+    SendFiles(String, Vec<PathBuf>),
+}
+
+pub enum PickPurpose {
+    ReceiveFolder,
+    SendTo(String),
 }
 
 pub enum Event {
@@ -123,7 +151,10 @@ pub enum Event {
     ActionDone(&'static str, Result<(), String>),
     PrefDone(&'static str, bool, Result<(), String>),
     TextOutput(&'static str, Result<String, String>),
+    ExitNodeSuggestion(Option<String>),
     LoginDone(&'static str, Arc<Interactive>, Result<(), String>),
+    FileReceived(String),
+    Picked(PickPurpose, Option<Vec<PathBuf>>),
 }
 
 pub struct LoginSession {
@@ -136,6 +167,18 @@ fn spawn_worker(action_rx: Receiver<Action>, event_tx: Sender<Event>) {
     std::thread::spawn(move || {
         for action in action_rx {
             let event = match action {
+                // ! A transfer can take minutes; holding the serial worker
+                // that long would stall every status poll behind it, and
+                // `file cp` can't race the `set`/`up` calls the worker
+                // serializes, so it gets its own thread.
+                Action::SendFiles(target, files) => {
+                    let event_tx = event_tx.clone();
+                    std::thread::spawn(move || {
+                        let result = tailscale::send_files(&target, &files).map_err(|e| e.to_string());
+                        let _ = event_tx.send(Event::ActionDone("send-files", result));
+                    });
+                    continue;
+                }
                 Action::RefreshStatus => {
                     Event::Status(Box::new(tailscale::get_status().map_err(|e| e.to_string())))
                 }
@@ -169,6 +212,14 @@ fn spawn_worker(action_rx: Receiver<Action>, event_tx: Sender<Event>) {
                     value,
                     tailscale::set_bool_pref(flag, value).map_err(|e| e.to_string()),
                 ),
+                Action::SetHostname(name) => Event::ActionDone(
+                    "hostname",
+                    tailscale::set_hostname(&name).map_err(|e| e.to_string()),
+                ),
+                Action::SetNickname(nickname) => Event::ActionDone(
+                    "nickname",
+                    tailscale::set_nickname(&nickname).map_err(|e| e.to_string()),
+                ),
                 Action::Ping(host) => {
                     Event::TextOutput("ping", tailscale::ping(&host).map_err(|e| e.to_string()))
                 }
@@ -176,10 +227,17 @@ fn spawn_worker(action_rx: Receiver<Action>, event_tx: Sender<Event>) {
                     "netcheck",
                     tailscale::netcheck().map_err(|e| e.to_string()),
                 ),
+                Action::BugReport => Event::TextOutput(
+                    "bugreport",
+                    tailscale::bugreport().map_err(|e| e.to_string()),
+                ),
                 Action::GrantOperatorPermission => Event::ActionDone(
                     "operator",
                     tailscale::grant_operator_permission().map_err(|e| e.to_string()),
                 ),
+                Action::SuggestExitNode => {
+                    Event::ExitNodeSuggestion(tailscale::suggest_exit_node().ok().flatten())
+                }
                 Action::StartDaemon => {
                     Event::ActionDone("start-daemon", tailscale::start_daemon().map_err(|e| e.to_string()))
                 }
@@ -214,6 +272,7 @@ pub enum ToolRun {
     None,
     Ping,
     Netcheck,
+    BugReport,
 }
 
 pub struct KitsuneApp {
@@ -244,12 +303,29 @@ pub struct KitsuneApp {
     pub ping_target: String,
     pub ping_output: String,
     pub netcheck_output: String,
+    pub bug_report_id: Option<String>,
+    clipboard: Option<String>,
     pub tool_run: ToolRun,
 
     pub confirm_switch: Option<SwitchProfile>,
     pub confirm_remove: Option<SwitchProfile>,
+    pub hostname_draft: Option<String>,
+    pub nickname_draft: Option<String>,
+    pub use_custom_server: bool,
+    pub custom_server: String,
 
     pub copied_ip: Option<(String, Instant)>,
+    pub peer_filter: String,
+    pub show_offline_peers: bool,
+    pub expanded_peer: Option<String>,
+
+    pub receive_files: bool,
+    pub receive_folder: PathBuf,
+    pub receive_folder_draft: String,
+    file_receiver: Option<FileReceiver>,
+    file_receiver_retry_at: Option<Instant>,
+    pub picking: bool,
+    pub picker_unavailable: bool,
 
     log_rx: Receiver<LogLine>,
     pub terminal_open: bool,
@@ -261,9 +337,14 @@ pub struct KitsuneApp {
     tray_handle: Option<ksni::blocking::Handle<tray::AppTray>>,
     tray_restore_rx: Receiver<()>,
     tray_command_rx: Receiver<tray::TrayCommand>,
-    tray_synced: Option<(bool, bool, Option<String>, Vec<String>)>,
+    tray_synced: Option<tray::TrayState>,
+    pub last_exit_node: Option<String>,
+    pub exit_node_suggestion: Option<String>,
     force_quit: bool,
     pending_hide_frames: u8,
+    window_focused: bool,
+    notify_quiet_until: Instant,
+    key_expiry_warned: HashSet<String>,
 }
 
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
@@ -309,6 +390,18 @@ impl KitsuneApp {
                 .and_then(|s| s.get_string(STORAGE_MINIMIZE_TO_TRAY_KEY))
                 .is_some_and(|s| s == "true");
 
+        for category in notify::Category::ALL {
+            if let Some(value) = cc.storage.and_then(|s| s.get_string(category.storage_key())) {
+                notify::set_enabled(category, value == "true");
+            }
+        }
+        let receive_folder = cc
+            .storage
+            .and_then(|s| s.get_string(STORAGE_RECEIVE_FOLDER_KEY))
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(taildrop::default_download_dir);
+
         let app = Self {
             action_tx,
             event_tx,
@@ -334,10 +427,26 @@ impl KitsuneApp {
             ping_target: String::new(),
             ping_output: String::new(),
             netcheck_output: String::new(),
+            bug_report_id: None,
+            clipboard: None,
             tool_run: ToolRun::None,
             confirm_switch: None,
             confirm_remove: None,
+            hostname_draft: None,
+            nickname_draft: None,
+            use_custom_server: false,
+            custom_server: String::new(),
             copied_ip: None,
+            peer_filter: String::new(),
+            show_offline_peers: cc.storage.and_then(|s| s.get_string(STORAGE_SHOW_OFFLINE_KEY)).is_none_or(|v| v == "true"),
+            expanded_peer: None,
+            receive_files: cc.storage.and_then(|s| s.get_string(STORAGE_RECEIVE_FILES_KEY)).is_none_or(|v| v == "true"),
+            receive_folder_draft: receive_folder.display().to_string(),
+            receive_folder,
+            file_receiver: None,
+            file_receiver_retry_at: None,
+            picking: false,
+            picker_unavailable: false,
             log_rx,
             terminal_open: false,
             terminal_log: VecDeque::new(),
@@ -348,8 +457,13 @@ impl KitsuneApp {
             tray_restore_rx,
             tray_command_rx,
             tray_synced: None,
+            last_exit_node: cc.storage.and_then(|s| s.get_string(STORAGE_LAST_EXIT_NODE_KEY)).filter(|s| !s.is_empty()),
+            exit_node_suggestion: None,
             force_quit: false,
             pending_hide_frames: if start_minimized { START_MINIMIZED_HIDE_AFTER_FRAMES } else { 0 },
+            window_focused: false,
+            notify_quiet_until: Instant::now(),
+            key_expiry_warned: HashSet::new(),
         };
         app.send(Action::RefreshStatus);
         app.send(Action::RefreshPrefs);
@@ -367,6 +481,7 @@ impl KitsuneApp {
         }
         self.busy = true;
         self.last_message = None;
+        self.quiet_notifications();
         self.send(action);
     }
 
@@ -401,9 +516,24 @@ impl KitsuneApp {
         }
     }
 
+    pub fn reauthenticate(&mut self) {
+        let login_server = self.prefs.as_ref().and_then(|p| p.login_server_arg());
+        let mut args = vec!["up", "--force-reauth"];
+        args.extend(login_server.as_deref());
+        self.start_login("reauth", &args, None);
+        self.tab = Tab::Status;
+    }
+
+    pub fn custom_server_input(&self) -> Option<&str> {
+        self.use_custom_server.then(|| self.custom_server.trim())
+    }
+
     pub fn add_account(&mut self) {
         let return_to = self.profiles.iter().find(|p| p.selected).map(|p| p.id.clone());
-        self.start_login("add-account", &["login"], return_to);
+        let login_server = self.custom_server_input().map(|url| format!("--login-server={url}"));
+        let mut args = vec!["login"];
+        args.extend(login_server.as_deref());
+        self.start_login("add-account", &args, return_to);
         self.tab = Tab::Status;
     }
 
@@ -424,6 +554,7 @@ impl KitsuneApp {
 
     fn start_login(&mut self, label: &'static str, args: &[&str], return_to: Option<String>) {
         self.abandon_login();
+        self.quiet_notifications();
         self.last_message = None;
         match Interactive::spawn(args) {
             Ok(process) => {
@@ -464,6 +595,74 @@ impl KitsuneApp {
         self.dispatch(Action::Netcheck);
     }
 
+    pub fn pick_receive_folder(&mut self) {
+        self.start_pick(PickPurpose::ReceiveFolder, Pick::Folder(self.receive_folder.clone()));
+    }
+
+    pub fn pick_files_to_send(&mut self, target: String) {
+        self.start_pick(PickPurpose::SendTo(target), Pick::Files);
+    }
+
+    fn start_pick(&mut self, purpose: PickPurpose, kind: Pick) {
+        self.picking = true;
+        let event_tx = self.event_tx.clone();
+        std::thread::spawn(move || {
+            let _ = event_tx.send(Event::Picked(purpose, taildrop::pick(&kind)));
+        });
+    }
+
+    pub fn send_files(&mut self, target: String, files: Vec<PathBuf>) {
+        if files.is_empty() {
+            return;
+        }
+        self.last_message = None;
+        self.send(Action::SendFiles(target, files));
+    }
+
+    pub fn set_receive_folder(&mut self, folder: PathBuf) {
+        self.receive_folder_draft = folder.display().to_string();
+        if folder != self.receive_folder {
+            self.receive_folder = folder;
+            self.file_receiver_retry_at = None;
+        }
+    }
+
+    // ! Supervises `tailscale file get`: it only runs while connected and
+    // enabled, restarts when the folder changes, and is retried with a
+    // backoff if it exits on its own (e.g. no operator permission yet, or
+    // tailscaled restarting) rather than respawned every frame.
+    fn sync_file_receiver(&mut self) {
+        if self.file_receiver.as_ref().is_some_and(FileReceiver::has_exited) {
+            self.file_receiver = None;
+            self.file_receiver_retry_at = Some(Instant::now() + FILE_RECEIVER_RETRY);
+        }
+        let wanted = self.receive_files && self.status.as_ref().is_some_and(|s| s.is_running());
+        if let Some(receiver) = &self.file_receiver {
+            if !wanted || receiver.folder() != self.receive_folder {
+                receiver.stop();
+                self.file_receiver = None;
+            }
+        }
+        if !wanted || self.file_receiver.is_some() || self.file_receiver_retry_at.is_some_and(|at| Instant::now() < at) {
+            return;
+        }
+        let event_tx = self.event_tx.clone();
+        match FileReceiver::spawn(&self.receive_folder, move |name| {
+            let _ = event_tx.send(Event::FileReceived(name));
+        }) {
+            Ok(receiver) => {
+                self.file_receiver = Some(receiver);
+                self.file_receiver_retry_at = None;
+            }
+            Err(_) => self.file_receiver_retry_at = Some(Instant::now() + FILE_RECEIVER_RETRY),
+        }
+    }
+
+    pub fn dispatch_bug_report(&mut self) {
+        self.tool_run = ToolRun::BugReport;
+        self.dispatch(Action::BugReport);
+    }
+
     pub fn set_bool_pref(&mut self, flag: &'static str, value: bool) {
         if let Some(prefs) = &mut self.prefs {
             match flag {
@@ -477,6 +676,24 @@ impl KitsuneApp {
             }
         }
         self.dispatch(Action::SetBoolPref(flag, value));
+    }
+
+    fn quiet_notifications(&mut self) {
+        self.notify_quiet_until = Instant::now() + NOTIFY_QUIET_AFTER_ACTION;
+    }
+
+    fn notify_status_changes(&mut self, next: &Status) {
+        let Some(prev) = &self.status else { return };
+        let user_initiated =
+            self.busy || self.connecting || self.login.is_some() || Instant::now() < self.notify_quiet_until;
+        let changes =
+            notify::status_changes(prev, next, user_initiated, tailscale::unix_now(), &mut self.key_expiry_warned);
+        if self.window_focused {
+            return;
+        }
+        for n in changes {
+            notify::send(n.category, &n.title, &n.body);
+        }
     }
 
     fn report(&mut self, label: &str, result: Result<(), String>) {
@@ -550,27 +767,28 @@ impl KitsuneApp {
     }
 
     fn sync_tray(&mut self) {
-        let connected = self.status.as_ref().is_some_and(|s| s.is_running());
-        let busy = self.connecting;
-        let exit_node =
-            self.status.as_ref().and_then(|s| s.active_exit_node()).map(|p| p.display_name().to_owned());
-        let exit_node_candidates = self
-            .status
-            .as_ref()
-            .map(|s| s.exit_node_candidates().iter().map(|p| p.display_name().to_owned()).collect())
-            .unwrap_or_default();
-        let state = (connected, busy, exit_node, exit_node_candidates);
-        if self.tray_synced == Some(state.clone()) {
+        let status = self.status.as_ref();
+        let state = tray::TrayState {
+            connected: status.is_some_and(|s| s.is_running()),
+            busy: self.connecting,
+            exit_node: status.and_then(|s| s.active_exit_node()).map(|p| p.display_name().to_owned()),
+            auto_exit_node: self.prefs.as_ref().is_some_and(|p| p.uses_auto_exit_node()),
+            last_exit_node: self.last_exit_node.clone(),
+            exit_node_candidates: status
+                .map(|s| s.exit_node_candidates().iter().map(|p| p.display_name().to_owned()).collect())
+                .unwrap_or_default(),
+            accounts: self
+                .profiles
+                .iter()
+                .map(|p| tray::TrayAccount { id: p.id.clone(), label: p.display_name().to_owned(), selected: p.selected })
+                .collect(),
+        };
+        if self.tray_synced.as_ref() == Some(&state) {
             return;
         }
         if let Some(handle) = &self.tray_handle {
-            let (connected, busy, exit_node, exit_node_candidates) = state.clone();
-            handle.update(|tray| {
-                tray.connected = connected;
-                tray.busy = busy;
-                tray.exit_node = exit_node;
-                tray.exit_node_candidates = exit_node_candidates;
-            });
+            let new_state = state.clone();
+            handle.update(|tray| tray.state = new_state);
         }
         self.tray_synced = Some(state);
     }
@@ -593,10 +811,18 @@ impl KitsuneApp {
                             self.status_identity = Some(identity);
                             self.send(Action::RefreshPrefs);
                             self.send(Action::RefreshProfiles);
+                            self.exit_node_suggestion = None;
+                            if !status.exit_node_candidates().is_empty() {
+                                self.send(Action::SuggestExitNode);
+                            }
                         }
                         if self.connection_target.is_some_and(|(target, _)| target == status.is_running()) {
                             self.settle_connection();
                         }
+                        if let Some(active) = status.active_exit_node() {
+                            self.last_exit_node = Some(active.display_name().to_owned());
+                        }
+                        self.notify_status_changes(&status);
                         self.status = Some(status);
                         self.status_error = None;
                     }
@@ -620,6 +846,10 @@ impl KitsuneApp {
                 }
                 Event::ActionDone(label, result) => {
                     self.busy = false;
+                    self.quiet_notifications();
+                    if label != "send-files" {
+                        self.busy = false;
+                    }
                     if (label == "up" || label == "down") && result.is_err() {
                         self.settle_connection();
                     }
@@ -631,6 +861,7 @@ impl KitsuneApp {
                 }
                 Event::PrefDone(flag, value, result) => {
                     self.busy = false;
+                    self.quiet_notifications();
                     match result {
                         Ok(()) => self.show_message(pref_success_message(flag, value), false),
                         Err(e) => self.show_message(format!("{}: {e}", friendly_action_label("pref")), true),
@@ -640,8 +871,29 @@ impl KitsuneApp {
                 Event::LoginDone(label, process, result) => {
                     if self.login.as_ref().is_some_and(|l| Arc::ptr_eq(&l.process, &process)) {
                         self.login = None;
+                        self.quiet_notifications();
                         self.report(label, result);
                         self.refresh_all();
+                    }
+                }
+                Event::ExitNodeSuggestion(suggestion) => self.exit_node_suggestion = suggestion,
+                Event::FileReceived(name) => {
+                    notify::file_received(&name, &self.receive_folder.display().to_string());
+                    self.show_message(t!("success.file_received", name = name).into_owned(), false);
+                }
+                Event::Picked(purpose, picked) => {
+                    self.picking = false;
+                    match (purpose, picked) {
+                        (_, None) => {
+                            self.picker_unavailable = true;
+                            self.show_message(t!("errors.no_file_picker").into_owned(), true);
+                        }
+                        (PickPurpose::ReceiveFolder, Some(paths)) => {
+                            if let Some(folder) = paths.into_iter().next() {
+                                self.set_receive_folder(folder);
+                            }
+                        }
+                        (PickPurpose::SendTo(target), Some(paths)) => self.send_files(target, paths),
                     }
                 }
                 Event::TextOutput(label, result) => {
@@ -651,6 +903,11 @@ impl KitsuneApp {
                         Ok(text) => match label {
                             "ping" => self.ping_output = text,
                             "netcheck" => self.netcheck_output = text,
+                            "bugreport" => {
+                                self.clipboard = Some(text.clone());
+                                self.bug_report_id = Some(text);
+                                self.show_message(success_message(label), false);
+                            }
                             _ => {}
                         },
                         Err(e) => {
@@ -688,13 +945,18 @@ impl KitsuneApp {
         }
 
         self.open_login_url_once();
+        self.sync_file_receiver();
         self.sync_tray();
     }
 }
 
 impl eframe::App for KitsuneApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.window_focused = ctx.input(|i| i.viewport().focused.unwrap_or(false));
         self.tick();
+        if let Some(text) = self.clipboard.take() {
+            ctx.copy_text(text);
+        }
 
         if self.pending_hide_frames > 0 {
             self.pending_hide_frames -= 1;
@@ -721,7 +983,12 @@ impl eframe::App for KitsuneApp {
                 }
                 tray::TrayCommand::SetExitNode(name) => {
                     if !self.busy {
-                        self.dispatch(Action::SetExitNode(Some(name)));
+                        self.dispatch(Action::SetExitNode(name));
+                    }
+                }
+                tray::TrayCommand::SwitchProfile(id) => {
+                    if !self.busy {
+                        self.dispatch(Action::SwitchProfile(id));
                     }
                 }
                 tray::TrayCommand::Quit => {
@@ -742,12 +1009,22 @@ impl eframe::App for KitsuneApp {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.abandon_login();
+        if let Some(receiver) = self.file_receiver.take() {
+            receiver.stop();
+        }
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         storage.set_string(STORAGE_THEME_KEY, self.theme.label().to_owned());
         storage.set_string(STORAGE_MINIMIZE_TO_TRAY_KEY, self.minimize_to_tray_on_close.to_string());
         storage.set_string(STORAGE_LOCALE_KEY, rust_i18n::locale().to_string());
+        storage.set_string(STORAGE_SHOW_OFFLINE_KEY, self.show_offline_peers.to_string());
+        storage.set_string(STORAGE_RECEIVE_FILES_KEY, self.receive_files.to_string());
+        storage.set_string(STORAGE_RECEIVE_FOLDER_KEY, self.receive_folder.display().to_string());
+        storage.set_string(STORAGE_LAST_EXIT_NODE_KEY, self.last_exit_node.clone().unwrap_or_default());
+        for category in notify::Category::ALL {
+            storage.set_string(category.storage_key(), notify::is_enabled(category).to_string());
+        }
     }
 }
 

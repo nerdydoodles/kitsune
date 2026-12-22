@@ -40,6 +40,32 @@ pub(crate) fn banner(app: &mut KitsuneApp, ui: &mut egui::Ui, palette: &Palette)
     ui.add_space(14.0);
 }
 
+pub(crate) fn warning_alert(ui: &mut egui::Ui, palette: &Palette, title: &str, body: &str, action: &str, enabled: bool) -> bool {
+    let mut clicked = false;
+    egui::Frame::none()
+        .fill(palette.warning_soft)
+        .stroke(Stroke::new(1.0_f32, palette.warning.gamma_multiply(0.55)))
+        .rounding(Rounding::same(10.0))
+        .inner_margin(egui::Margin::symmetric(14.0, 12.0))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                icon::paint(ui, Icon::Warning, palette.warning, palette.warning_soft, 20.0);
+                ui.add_space(4.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    clicked = ui.add_enabled(enabled, egui::Button::new(action)).clicked();
+                    ui.add_space(12.0);
+                    ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                        ui.label(egui::RichText::new(title).font(egui::FontId::new(13.5, family_medium())).color(palette.text_primary));
+                        ui.add_space(2.0);
+                        ui.label(egui::RichText::new(body).size(12.5).color(palette.text_secondary));
+                    });
+                });
+            });
+        });
+    clicked
+}
+
 fn banner_close_button(ui: &mut egui::Ui, palette: &Palette) -> bool {
     let size = vec2(22.0, 22.0);
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());

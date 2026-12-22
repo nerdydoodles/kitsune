@@ -3,15 +3,15 @@ use rust_i18n::t;
 
 use crate::app::{Action, KitsuneApp};
 use crate::health::{self, Remedy};
-use crate::tailscale::Status;
+use crate::tailscale::{self, Status};
 use crate::theme::{family_medium, family_semibold, Palette};
-use crate::ui::common::info_row;
+use crate::ui::common::{info_row, warning_alert};
 use crate::widgets;
 
 const LINUX_DNS_KB: &str = "https://tailscale.com/kb/1188/linux-dns";
 const SUBNETS_KB: &str = "https://tailscale.com/kb/1019/subnets";
 const CAPTIVE_PORTAL_PROBE: &str = "http://neverssl.com";
-pub(crate) const AUTO_EXIT_NODE: &str = "auto:any";
+const KEY_EXPIRY_WARNING_DAYS: i64 = 14;
 const COPIED_FEEDBACK: std::time::Duration = std::time::Duration::from_millis(1200);
 
 pub(crate) fn render(app: &mut KitsuneApp, ui: &mut egui::Ui, palette: &Palette) {
@@ -33,9 +33,22 @@ pub(crate) fn render(app: &mut KitsuneApp, ui: &mut egui::Ui, palette: &Palette)
         ui.add_space(14.0);
     }
 
+    if let Some(days) = status.self_.key_expires_in_days(tailscale::unix_now()).filter(|d| *d <= KEY_EXPIRY_WARNING_DAYS) {
+        let (title, body) = match days {
+            d if d < 0 => (t!("status.key_expired_title"), t!("status.key_expired_body")),
+            0 => (t!("status.key_expires_today_title"), t!("status.key_expiry_warning")),
+            d => (t!("status.key_expires_soon_title", days = d), t!("status.key_expiry_warning")),
+        };
+        let enabled = !app.busy && app.login.is_none();
+        if warning_alert(ui, palette, &title, &body, &t!("status.reauthenticate"), enabled) {
+            app.reauthenticate();
+        }
+        ui.add_space(14.0);
+    }
+
     widgets::card(palette).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.label(egui::RichText::new(status.self_.display_name()).font(egui::FontId::new(18.0, family_semibold())).color(palette.text_primary));
+        device_name(app, ui, palette, &status);
         ui.add_space(6.0);
 
         info_row(ui, palette, &t!("status.state"), &status.state_label());
@@ -47,6 +60,15 @@ pub(crate) fn render(app: &mut KitsuneApp, ui: &mut egui::Ui, palette: &Palette)
         }
         if let Some(exit) = status.active_exit_node() {
             info_row(ui, palette, &t!("status.exit_node"), exit.display_name());
+        }
+        let key_days = status.self_.key_expires_in_days(tailscale::unix_now());
+        if let Some(days) = key_days {
+            let value = match days {
+                d if d < 0 => t!("status.key_expired"),
+                0 => t!("status.key_expires_today"),
+                d => t!("status.key_expires_in", days = d),
+            };
+            info_row(ui, palette, &t!("status.key_expiry"), &value);
         }
 
         if status.needs_login() {
@@ -97,6 +119,43 @@ pub(crate) fn render(app: &mut KitsuneApp, ui: &mut egui::Ui, palette: &Palette)
     }
 }
 
+fn device_name(app: &mut KitsuneApp, ui: &mut egui::Ui, palette: &Palette, status: &Status) {
+    let Some(mut draft) = app.hostname_draft.take() else {
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(status.self_.display_name()).font(egui::FontId::new(18.0, family_semibold())).color(palette.text_primary));
+            if !status.self_.id.is_empty() {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.add_enabled(!app.busy, egui::Button::new(t!("common.rename"))).clicked() {
+                        app.hostname_draft = Some(status.self_.host_name.clone());
+                    }
+                });
+            }
+        });
+        return;
+    };
+    let name = draft.trim().to_owned();
+    let valid = tailscale::is_valid_hostname(&name);
+    let mut keep_editing = true;
+    ui.horizontal(|ui| {
+        let response = ui.add(widgets::input::text(&mut draft, &t!("status.hostname_hint")));
+        let submitted = response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let save = ui.add_enabled(valid && !app.busy, egui::Button::new(t!("common.save"))).clicked() || submitted;
+        if save && valid && !app.busy {
+            app.dispatch(Action::SetHostname(name.clone()));
+            keep_editing = false;
+        }
+        if ui.button(t!("common.cancel")).clicked() {
+            keep_editing = false;
+        }
+    });
+    if !valid && !name.is_empty() {
+        ui.label(egui::RichText::new(t!("status.hostname_invalid")).size(12.0).color(palette.danger));
+    }
+    if keep_editing {
+        app.hostname_draft = Some(draft);
+    }
+}
+
 fn health_actions(app: &mut KitsuneApp, ui: &mut egui::Ui, status: &Status, warning: &str) {
     let remedy = health::remedy(warning);
     let link = health::link(warning).map(str::to_owned).or_else(|| match remedy {
@@ -128,7 +187,7 @@ fn health_actions(app: &mut KitsuneApp, ui: &mut egui::Ui, status: &Status, warn
                     app.dispatch(Action::SetExitNode(None));
                 }
                 if action(ui, t!("status.health_exit_node_auto")) {
-                    app.dispatch(Action::SetExitNode(Some(AUTO_EXIT_NODE.to_owned())));
+                    app.dispatch(Action::SetExitNode(Some(tailscale::AUTO_EXIT_NODE.to_owned())));
                 }
             }
             Some(Remedy::AcceptRoutes) => {

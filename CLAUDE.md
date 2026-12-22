@@ -91,7 +91,10 @@ large file:
   `banner`, `info_row`, `divider`, `empty_state`, and `toggle_row` (a labeled
   row with an optional help icon and a caller-drawn control on the right —
   Preferences' CLI-backed toggles and Settings' app-level toggles are both
-  just a `toggle_row` call with a different closure).
+  just a `toggle_row` call with a different closure), and `warning_alert` (a
+  tinted, bordered callout with icon, title, body and one action button on
+  the right — the shape for "something needs attention, here's the fix",
+  instead of loose warning text and a button dropped into another card).
 - `ui/tabs/*.rs` — one file per `Tab` variant, each exposing a `render(app,
   ui, palette)`. Anything used by only one tab (`peer_row`, `selectable_row`,
   `console`, `ip_rows`, the Settings tab's `sponsor_button`, ...) stays
