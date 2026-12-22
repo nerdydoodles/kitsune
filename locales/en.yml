@@ -66,6 +66,10 @@ peers:
   exit_node_tag: "exit node"
 
 exit_node:
+  auto_title: "Automatic"
+  auto_subtitle: "Tailscale picks the best exit node for you"
+  auto_suggested: "Tailscale picks the best exit node for you (now: %{name})"
+  auto_using: "Tailscale picks the best exit node for you (using %{name})"
   none_title: "None"
   none_subtitle: "Direct connection, no exit node"
   allow_lan_title: "Allow LAN access"
@@ -147,6 +151,8 @@ banner:
   fix_permission: "Fix permission"
 
 tray:
+  accounts: "Accounts"
+  use_last_exit_node: "Use %{name} again"
   open: "Open Kitsune"
   connect: "Connect"
   disconnect: "Disconnect"

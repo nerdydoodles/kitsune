@@ -3,7 +3,7 @@ use rust_i18n::t;
 
 use crate::app::{Action, KitsuneApp};
 use crate::health::{self, Remedy};
-use crate::tailscale::Status;
+use crate::tailscale::{self, Status};
 use crate::theme::{family_medium, family_semibold, Palette};
 use crate::ui::common::info_row;
 use crate::widgets;
@@ -11,7 +11,6 @@ use crate::widgets;
 const LINUX_DNS_KB: &str = "https://tailscale.com/kb/1188/linux-dns";
 const SUBNETS_KB: &str = "https://tailscale.com/kb/1019/subnets";
 const CAPTIVE_PORTAL_PROBE: &str = "http://neverssl.com";
-pub(crate) const AUTO_EXIT_NODE: &str = "auto:any";
 const COPIED_FEEDBACK: std::time::Duration = std::time::Duration::from_millis(1200);
 
 pub(crate) fn render(app: &mut KitsuneApp, ui: &mut egui::Ui, palette: &Palette) {
@@ -128,7 +127,7 @@ fn health_actions(app: &mut KitsuneApp, ui: &mut egui::Ui, status: &Status, warn
                     app.dispatch(Action::SetExitNode(None));
                 }
                 if action(ui, t!("status.health_exit_node_auto")) {
-                    app.dispatch(Action::SetExitNode(Some(AUTO_EXIT_NODE.to_owned())));
+                    app.dispatch(Action::SetExitNode(Some(tailscale::AUTO_EXIT_NODE.to_owned())));
                 }
             }
             Some(Remedy::AcceptRoutes) => {

@@ -13,6 +13,7 @@ use crate::{autostart, tray};
 const STORAGE_THEME_KEY: &str = "theme";
 const STORAGE_MINIMIZE_TO_TRAY_KEY: &str = "minimize_to_tray_on_close";
 const STORAGE_LOCALE_KEY: &str = "locale";
+const STORAGE_LAST_EXIT_NODE_KEY: &str = "last_exit_node";
 const TERMINAL_LOG_CAP: usize = 300;
 
 pub const SUPPORTED_LOCALES: [(&str, &str); 2] = [("en", "English"), ("pt-BR", "Português")];
@@ -111,6 +112,7 @@ pub enum Action {
     Ping(String),
     Netcheck,
     GrantOperatorPermission,
+    SuggestExitNode,
     StartDaemon,
     UpdateTailscale,
     EnableIpForwarding,
@@ -123,6 +125,7 @@ pub enum Event {
     ActionDone(&'static str, Result<(), String>),
     PrefDone(&'static str, bool, Result<(), String>),
     TextOutput(&'static str, Result<String, String>),
+    ExitNodeSuggestion(Option<String>),
     LoginDone(&'static str, Arc<Interactive>, Result<(), String>),
 }
 
@@ -180,6 +183,9 @@ fn spawn_worker(action_rx: Receiver<Action>, event_tx: Sender<Event>) {
                     "operator",
                     tailscale::grant_operator_permission().map_err(|e| e.to_string()),
                 ),
+                Action::SuggestExitNode => {
+                    Event::ExitNodeSuggestion(tailscale::suggest_exit_node().ok().flatten())
+                }
                 Action::StartDaemon => {
                     Event::ActionDone("start-daemon", tailscale::start_daemon().map_err(|e| e.to_string()))
                 }
@@ -261,7 +267,9 @@ pub struct KitsuneApp {
     tray_handle: Option<ksni::blocking::Handle<tray::AppTray>>,
     tray_restore_rx: Receiver<()>,
     tray_command_rx: Receiver<tray::TrayCommand>,
-    tray_synced: Option<(bool, bool, Option<String>, Vec<String>)>,
+    tray_synced: Option<tray::TrayState>,
+    pub last_exit_node: Option<String>,
+    pub exit_node_suggestion: Option<String>,
     force_quit: bool,
     pending_hide_frames: u8,
 }
@@ -348,6 +356,8 @@ impl KitsuneApp {
             tray_restore_rx,
             tray_command_rx,
             tray_synced: None,
+            last_exit_node: cc.storage.and_then(|s| s.get_string(STORAGE_LAST_EXIT_NODE_KEY)).filter(|s| !s.is_empty()),
+            exit_node_suggestion: None,
             force_quit: false,
             pending_hide_frames: if start_minimized { START_MINIMIZED_HIDE_AFTER_FRAMES } else { 0 },
         };
@@ -550,27 +560,28 @@ impl KitsuneApp {
     }
 
     fn sync_tray(&mut self) {
-        let connected = self.status.as_ref().is_some_and(|s| s.is_running());
-        let busy = self.connecting;
-        let exit_node =
-            self.status.as_ref().and_then(|s| s.active_exit_node()).map(|p| p.display_name().to_owned());
-        let exit_node_candidates = self
-            .status
-            .as_ref()
-            .map(|s| s.exit_node_candidates().iter().map(|p| p.display_name().to_owned()).collect())
-            .unwrap_or_default();
-        let state = (connected, busy, exit_node, exit_node_candidates);
-        if self.tray_synced == Some(state.clone()) {
+        let status = self.status.as_ref();
+        let state = tray::TrayState {
+            connected: status.is_some_and(|s| s.is_running()),
+            busy: self.connecting,
+            exit_node: status.and_then(|s| s.active_exit_node()).map(|p| p.display_name().to_owned()),
+            auto_exit_node: self.prefs.as_ref().is_some_and(|p| p.uses_auto_exit_node()),
+            last_exit_node: self.last_exit_node.clone(),
+            exit_node_candidates: status
+                .map(|s| s.exit_node_candidates().iter().map(|p| p.display_name().to_owned()).collect())
+                .unwrap_or_default(),
+            accounts: self
+                .profiles
+                .iter()
+                .map(|p| tray::TrayAccount { id: p.id.clone(), label: p.account.clone(), selected: p.selected })
+                .collect(),
+        };
+        if self.tray_synced.as_ref() == Some(&state) {
             return;
         }
         if let Some(handle) = &self.tray_handle {
-            let (connected, busy, exit_node, exit_node_candidates) = state.clone();
-            handle.update(|tray| {
-                tray.connected = connected;
-                tray.busy = busy;
-                tray.exit_node = exit_node;
-                tray.exit_node_candidates = exit_node_candidates;
-            });
+            let new_state = state.clone();
+            handle.update(|tray| tray.state = new_state);
         }
         self.tray_synced = Some(state);
     }
@@ -593,9 +604,16 @@ impl KitsuneApp {
                             self.status_identity = Some(identity);
                             self.send(Action::RefreshPrefs);
                             self.send(Action::RefreshProfiles);
+                            self.exit_node_suggestion = None;
+                            if !status.exit_node_candidates().is_empty() {
+                                self.send(Action::SuggestExitNode);
+                            }
                         }
                         if self.connection_target.is_some_and(|(target, _)| target == status.is_running()) {
                             self.settle_connection();
+                        }
+                        if let Some(active) = status.active_exit_node() {
+                            self.last_exit_node = Some(active.display_name().to_owned());
                         }
                         self.status = Some(status);
                         self.status_error = None;
@@ -644,6 +662,7 @@ impl KitsuneApp {
                         self.refresh_all();
                     }
                 }
+                Event::ExitNodeSuggestion(suggestion) => self.exit_node_suggestion = suggestion,
                 Event::TextOutput(label, result) => {
                     self.busy = false;
                     self.tool_run = ToolRun::None;
@@ -721,7 +740,12 @@ impl eframe::App for KitsuneApp {
                 }
                 tray::TrayCommand::SetExitNode(name) => {
                     if !self.busy {
-                        self.dispatch(Action::SetExitNode(Some(name)));
+                        self.dispatch(Action::SetExitNode(name));
+                    }
+                }
+                tray::TrayCommand::SwitchProfile(id) => {
+                    if !self.busy {
+                        self.dispatch(Action::SwitchProfile(id));
                     }
                 }
                 tray::TrayCommand::Quit => {
@@ -748,6 +772,7 @@ impl eframe::App for KitsuneApp {
         storage.set_string(STORAGE_THEME_KEY, self.theme.label().to_owned());
         storage.set_string(STORAGE_MINIMIZE_TO_TRAY_KEY, self.minimize_to_tray_on_close.to_string());
         storage.set_string(STORAGE_LOCALE_KEY, rust_i18n::locale().to_string());
+        storage.set_string(STORAGE_LAST_EXIT_NODE_KEY, self.last_exit_node.clone().unwrap_or_default());
     }
 }
 

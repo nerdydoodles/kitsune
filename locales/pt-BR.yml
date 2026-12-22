@@ -66,6 +66,10 @@ peers:
   exit_node_tag: "exit node"
 
 exit_node:
+  auto_title: "Automático"
+  auto_subtitle: "O Tailscale escolhe o melhor exit node para você"
+  auto_suggested: "O Tailscale escolhe o melhor exit node para você (agora: %{name})"
+  auto_using: "O Tailscale escolhe o melhor exit node para você (usando %{name})"
   none_title: "Nenhum"
   none_subtitle: "Conexão direta, sem exit node"
   allow_lan_title: "Permitir acesso à rede local"
@@ -147,6 +151,8 @@ banner:
   fix_permission: "Corrigir permissão"
 
 tray:
+  accounts: "Contas"
+  use_last_exit_node: "Usar %{name} de novo"
   open: "Abrir Kitsune"
   connect: "Conectar"
   disconnect: "Desconectar"

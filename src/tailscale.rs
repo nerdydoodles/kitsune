@@ -258,11 +258,19 @@ pub struct Prefs {
     pub operator_user: String,
     #[serde(rename = "login-server", alias = "ControlURL", default, deserialize_with = "null_as_default")]
     pub control_url: String,
+    #[serde(rename = "exit-node", default, deserialize_with = "null_as_default")]
+    pub exit_node: String,
 }
+
+pub const AUTO_EXIT_NODE: &str = "auto:any";
 
 const TAILSCALE_CONTROL_URLS: [&str; 2] = ["https://controlplane.tailscale.com", "https://login.tailscale.com"];
 
 impl Prefs {
+    pub fn uses_auto_exit_node(&self) -> bool {
+        self.exit_node.starts_with("auto:")
+    }
+
     pub fn uses_custom_control_server(&self) -> bool {
         let url = self.control_url.trim_end_matches('/');
         !url.is_empty() && !TAILSCALE_CONTROL_URLS.contains(&url)
@@ -405,6 +413,17 @@ pub fn set_exit_node(node: Option<&str>) -> Result<()> {
     let arg = format!("--exit-node={}", node.unwrap_or(""));
     run(&["set", &arg])?;
     Ok(())
+}
+
+pub fn suggest_exit_node() -> Result<Option<String>> {
+    let out = run(&["exit-node", "suggest"])?;
+    Ok(parse_exit_node_suggestion(&out))
+}
+
+fn parse_exit_node_suggestion(out: &str) -> Option<String> {
+    let name = out.lines().find_map(|line| line.strip_prefix("Suggested exit node:"))?.trim();
+    let name = name.split('.').next().unwrap_or(name);
+    (!name.is_empty()).then(|| name.to_owned())
 }
 
 pub fn ping(host: &str) -> Result<String> {
@@ -575,6 +594,15 @@ mod tests {
         ));
         assert!(is_daemon_unreachable("failed to connect to local tailscaled; it doesn't appear to be running"));
         assert!(!is_daemon_unreachable("Access denied: prefs write access denied"));
+    }
+
+    #[test]
+    fn exit_node_suggestion_is_parsed_to_its_short_name() {
+        assert_eq!(
+            parse_exit_node_suggestion("Suggested exit node: router.example.ts.net.\nTo accept this suggestion, use `tailscale set --exit-node=router.example.ts.net.`.\n"),
+            Some("router".to_owned())
+        );
+        assert_eq!(parse_exit_node_suggestion("No exit node suggestion is available.\n"), None);
     }
 
     #[test]
