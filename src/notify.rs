@@ -105,13 +105,11 @@ pub fn send(category: Category, title: &str, body: &str) {
     let _ = sender.send((title.to_owned(), body.to_owned()));
 }
 
-// ! Called by Taildrop once it lands; drop the `expect` then.
-#[expect(dead_code)]
-pub fn file_received(file_name: &str, from: &str) {
+pub fn file_received(file_name: &str, folder: &str) {
     send(
         Category::FileReceived,
         &t!("notifications.file_received_title"),
-        &t!("notifications.file_received_body", file = file_name, peer = from),
+        &t!("notifications.file_received_body", file = file_name, folder = folder),
     );
 }
 

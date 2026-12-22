@@ -76,6 +76,16 @@ peers:
   empty: "No peers on this tailnet yet."
   ping: "Ping"
   exit_node_tag: "exit node"
+  send_file: "Send file"
+  send_reason_no_netmap: "This device doesn't have the tailnet map yet."
+  send_reason_not_running: "This device isn't connected to the tailnet."
+  send_reason_missing_cap: "Taildrop isn't enabled for this tailnet."
+  send_reason_offline: "This peer is offline."
+  send_reason_no_peer_info: "This peer isn't known well enough to send it files."
+  send_reason_unsupported_os: "This peer's operating system can't receive files."
+  send_reason_no_peer_api: "This peer isn't accepting files."
+  send_reason_other_user: "This peer belongs to another user, so it can't receive files."
+  send_reason_unknown: "Tailscale didn't say whether this peer can receive files."
 
 exit_node:
   auto_title: "Automatic"
@@ -163,7 +173,14 @@ notifications:
   peer_offline_title: "Device offline"
   peer_offline_body: "%{name} went offline."
   file_received_title: "File received"
-  file_received_body: "%{peer} sent you %{file}."
+  file_received_body: "Saved %{file} to %{folder}."
+  taildrop: "Files (Taildrop)"
+  receive_files_title: "Receive files"
+  receive_files_subtitle: "Save files sent to this device from your tailnet while connected"
+  receive_folder_title: "Save to"
+  receive_folder_hint: "Folder path"
+  open_folder: "Open folder"
+  change_folder: "Change…"
 
 modal:
   cancel: "Cancel"
@@ -220,6 +237,8 @@ success:
   pref_on: "%{name}: turned on"
   pref_off: "%{name}: turned off"
   done: "Done"
+  files_sent: "Files sent"
+  file_received: "Received %{name}"
 
 errors:
   couldnt_reauthenticate: "Couldn't renew the key"
@@ -240,3 +259,5 @@ errors:
   netcheck_failed: "Network check failed"
   something_went_wrong: "Something went wrong"
   couldnt_update_startup_setting: "Couldn't update startup setting: %{error}"
+  couldnt_send_files: "Couldn't send files"
+  no_file_picker: "No file picker found. Install zenity or kdialog to choose files and folders."

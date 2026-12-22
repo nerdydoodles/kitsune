@@ -1,8 +1,10 @@
 use std::collections::HashMap;
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read};
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
@@ -14,7 +16,7 @@ const BIN: &str = "tailscale";
 // ! Under Flatpak, `tailscale`/`pkexec` live on the host, outside the
 // sandbox -- `flatpak-spawn --host` reaches them instead of calling them
 // directly, which would just fail with "No such file or directory".
-fn host_command(bin: &str) -> Command {
+pub fn host_command(bin: &str) -> Command {
     if std::env::var_os("FLATPAK_ID").is_some() {
         let mut command = Command::new("flatpak-spawn");
         command.args(["--host", "--", bin]);
@@ -221,6 +223,31 @@ pub struct PeerStatus {
     pub key_expiry: Option<String>,
     #[serde(rename = "Expired", default)]
     pub expired: bool,
+    #[serde(rename = "TaildropTarget", default)]
+    pub taildrop_target: i64,
+    #[serde(rename = "NoFileSharingReason", default, deserialize_with = "null_as_default")]
+    pub no_file_sharing_reason: String,
+}
+
+// ! `ipnstate.TaildropTargetStatus` values. `tailscale file cp` itself refuses
+// every value except Available (and Offline, which it tries anyway); the
+// daemon never fills `NoFileSharingReason`, so the reason comes from here.
+const TAILDROP_TARGET_AVAILABLE: i64 = 1;
+
+fn taildrop_target_reason(target: i64) -> String {
+    match target {
+        TAILDROP_TARGET_AVAILABLE => "".into(),
+        2 => t!("peers.send_reason_no_netmap"),
+        3 => t!("peers.send_reason_not_running"),
+        4 => t!("peers.send_reason_missing_cap"),
+        5 => t!("peers.send_reason_offline"),
+        6 => t!("peers.send_reason_no_peer_info"),
+        7 => t!("peers.send_reason_unsupported_os"),
+        8 => t!("peers.send_reason_no_peer_api"),
+        9 => t!("peers.send_reason_other_user"),
+        _ => t!("peers.send_reason_unknown"),
+    }
+    .into_owned()
 }
 
 pub fn unix_now() -> i64 {
@@ -255,6 +282,27 @@ fn parse_rfc3339_unix(value: &str) -> Option<i64> {
 }
 
 impl PeerStatus {
+    pub fn can_receive_files(&self) -> bool {
+        self.taildrop_target == TAILDROP_TARGET_AVAILABLE
+    }
+
+    pub fn no_file_sharing_reason(&self) -> Option<String> {
+        if self.can_receive_files() {
+            None
+        } else if !self.no_file_sharing_reason.is_empty() {
+            Some(self.no_file_sharing_reason.clone())
+        } else {
+            Some(taildrop_target_reason(self.taildrop_target))
+        }
+    }
+
+    pub fn file_target(&self) -> &str {
+        match self.primary_ip() {
+            "" => self.display_name(),
+            ip => ip,
+        }
+    }
+
     pub fn key_expires_in_days(&self, now_unix: i64) -> Option<i64> {
         let expiry = parse_rfc3339_unix(self.key_expiry.as_deref()?)?;
         Some((expiry - now_unix).div_euclid(86400))
@@ -456,6 +504,112 @@ impl Interactive {
     }
 }
 
+const SEND_FILES_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+
+pub fn send_files(target: &str, files: &[PathBuf]) -> Result<()> {
+    let files: Vec<String> = files.iter().map(|f| f.to_string_lossy().into_owned()).collect();
+    let destination = format!("{target}:");
+    let mut args = vec!["file", "cp"];
+    args.extend(files.iter().map(String::as_str));
+    args.push(&destination);
+    run_with_timeout(&args, SEND_FILES_TIMEOUT)?;
+    Ok(())
+}
+
+// ! `tailscale file get --wait --loop` never returns: it runs as its own
+// supervised child, like `Interactive`, so it can't occupy the serial worker.
+// `--verbose` is what makes it print one line per file it saves.
+pub struct FileReceiver {
+    folder: PathBuf,
+    child: Mutex<Child>,
+    exited: Arc<AtomicBool>,
+    stopping: Arc<AtomicBool>,
+}
+
+impl FileReceiver {
+    pub fn spawn(folder: &Path, on_file: impl Fn(String) + Send + 'static) -> Result<Self> {
+        let folder_arg = folder.to_string_lossy().into_owned();
+        let args = ["file", "get", "--wait", "--loop", "--verbose", "--conflict=rename", folder_arg.as_str()];
+        let command = format!("tailscale {}", args.join(" "));
+        let spawned = std::fs::create_dir_all(folder)
+            .with_context(|| format!("failed to create {folder_arg}"))
+            .and_then(|()| {
+                host_command(BIN)
+                    .args(args)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .spawn()
+                    .with_context(|| format!("failed to execute `{command}`"))
+            });
+        let mut child = spawned.inspect_err(|e| log_command(command.clone(), false, e.to_string()))?;
+
+        let stdout = child.stdout.take();
+        let stderr_reader = read_pipe_in_background(child.stderr.take());
+        let child = Mutex::new(child);
+        let exited = Arc::new(AtomicBool::new(false));
+        let stopping = Arc::new(AtomicBool::new(false));
+        let receiver = Self { folder: folder.to_owned(), child, exited: exited.clone(), stopping: stopping.clone() };
+
+        std::thread::spawn(move || {
+            let mut output = String::new();
+            if let Some(stdout) = stdout {
+                for line in BufReader::new(stdout).lines().map_while(std::result::Result::ok) {
+                    match parse_received_file(&line) {
+                        Some(name) => on_file(name),
+                        None if !line.trim().trim_start_matches("waiting for file...").is_empty() => {
+                            output.push_str(&line);
+                            output.push('\n');
+                        }
+                        None => {}
+                    }
+                }
+            }
+            let stderr = String::from_utf8_lossy(&stderr_reader.join().unwrap_or_default()).into_owned();
+            exited.store(true, Ordering::SeqCst);
+            if !stopping.load(Ordering::SeqCst) {
+                log_command(command, false, format!("{output}{stderr}"));
+            }
+        });
+        Ok(receiver)
+    }
+
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
+
+    pub fn has_exited(&self) -> bool {
+        self.exited.load(Ordering::SeqCst)
+    }
+
+    pub fn stop(&self) {
+        self.stopping.store(true, Ordering::SeqCst);
+        let mut child = self.child.lock().unwrap();
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
+// ! Matches `tailscale file get --verbose`'s `wrote <name> as <path> (<n>
+// bytes)`. `waiting for file...` has no trailing newline, so it can prefix
+// the same line. Returns the saved file's name, which `--conflict=rename`
+// may have changed from the sender's (`photo (1).jpg`).
+fn parse_received_file(line: &str) -> Option<String> {
+    let mut line = line.trim();
+    while let Some(rest) = line.strip_prefix("waiting for file...") {
+        line = rest;
+    }
+    let rest = line.strip_prefix("wrote ")?;
+    let rest = rest.strip_suffix(" bytes)")?;
+    let (rest, _size) = rest.rsplit_once(" (")?;
+    let (sent_name, written_path) = match rest.rsplit_once(" as /") {
+        Some((name, path)) => (name, format!("/{path}")),
+        None => rest.rsplit_once(" as ").map(|(name, path)| (name, path.to_owned()))?,
+    };
+    let written_name = Path::new(&written_path).file_name().map(|n| n.to_string_lossy().into_owned());
+    Some(written_name.unwrap_or_else(|| sent_name.to_owned()))
+}
+
 pub fn set_bool_pref(flag: &str, value: bool) -> Result<()> {
     let arg = format!("--{flag}={value}");
     run(&["set", &arg])?;
@@ -552,6 +706,8 @@ mod tests {
             exit_node_option: exit_option,
             key_expiry: None,
             expired: false,
+            taildrop_target: 0,
+            no_file_sharing_reason: String::new(),
         }
     }
 
@@ -722,5 +878,48 @@ mod tests {
         ));
         assert!(!is_operator_permission_error("Access denied: some other error"));
         assert!(!is_operator_permission_error("prefs write access denied, but no access line"));
+    }
+
+    #[test]
+    fn received_file_lines_parse_to_the_saved_name() {
+        assert_eq!(parse_received_file("wrote photo.jpg as /home/me/Downloads/photo.jpg (2048 bytes)"), Some("photo.jpg".to_owned()));
+        assert_eq!(
+            parse_received_file("waiting for file...waiting for file...wrote photo.jpg as /home/me/Downloads/photo (1).jpg (2048 bytes)"),
+            Some("photo (1).jpg".to_owned())
+        );
+        assert_eq!(
+            parse_received_file("wrote notes as of today.txt as /tmp/in/notes as of today.txt (5 bytes)"),
+            Some("notes as of today.txt".to_owned())
+        );
+        assert_eq!(parse_received_file("waiting for file..."), None);
+        assert_eq!(parse_received_file("moved 1/1 files"), None);
+    }
+
+    #[test]
+    fn only_available_taildrop_targets_can_receive_files() {
+        let mut p = peer("phone", "phone.ts.net.", &["100.64.0.3"], true, false, false);
+        assert!(!p.can_receive_files());
+        assert!(p.no_file_sharing_reason().is_some());
+
+        p.taildrop_target = TAILDROP_TARGET_AVAILABLE;
+        assert!(p.can_receive_files());
+        assert_eq!(p.no_file_sharing_reason(), None);
+
+        for target in [2, 3, 4, 5, 6, 7, 8, 9, 42] {
+            p.taildrop_target = target;
+            assert!(!p.can_receive_files());
+            assert!(!p.no_file_sharing_reason().unwrap_or_default().is_empty());
+        }
+
+        p.no_file_sharing_reason = "custom".to_owned();
+        assert_eq!(p.no_file_sharing_reason().as_deref(), Some("custom"));
+    }
+
+    #[test]
+    fn taildrop_fields_parse_from_status_json() {
+        let json = r#"{"ID": "n1", "HostName": "a", "DNSName": "", "OS": "linux", "TaildropTarget": 1, "NoFileSharingReason": null}"#;
+        let p: PeerStatus = serde_json::from_str(json).unwrap();
+        assert!(p.can_receive_files());
+        assert_eq!(p.file_target(), "a");
     }
 }

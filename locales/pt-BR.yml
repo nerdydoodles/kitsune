@@ -76,6 +76,16 @@ peers:
   empty: "Nenhum peer nessa tailnet ainda."
   ping: "Ping"
   exit_node_tag: "exit node"
+  send_file: "Enviar arquivo"
+  send_reason_no_netmap: "Este dispositivo ainda não tem o mapa da tailnet."
+  send_reason_not_running: "Este dispositivo não está conectado à tailnet."
+  send_reason_missing_cap: "O Taildrop não está ativado nesta tailnet."
+  send_reason_offline: "Este peer está offline."
+  send_reason_no_peer_info: "Este peer não é conhecido o suficiente para receber arquivos."
+  send_reason_unsupported_os: "O sistema operacional deste peer não recebe arquivos."
+  send_reason_no_peer_api: "Este peer não está aceitando arquivos."
+  send_reason_other_user: "Este peer pertence a outro usuário, então não pode receber arquivos."
+  send_reason_unknown: "O Tailscale não informou se este peer pode receber arquivos."
 
 exit_node:
   auto_title: "Automático"
@@ -163,7 +173,14 @@ notifications:
   peer_offline_title: "Dispositivo offline"
   peer_offline_body: "%{name} ficou offline."
   file_received_title: "Arquivo recebido"
-  file_received_body: "%{peer} enviou %{file} para você."
+  file_received_body: "%{file} foi salvo em %{folder}."
+  taildrop: "Arquivos (Taildrop)"
+  receive_files_title: "Receber arquivos"
+  receive_files_subtitle: "Salvar arquivos enviados a este dispositivo pela tailnet enquanto conectado"
+  receive_folder_title: "Salvar em"
+  receive_folder_hint: "Caminho da pasta"
+  open_folder: "Abrir pasta"
+  change_folder: "Alterar…"
 
 modal:
   cancel: "Cancelar"
@@ -220,6 +237,8 @@ success:
   pref_on: "%{name}: ativado"
   pref_off: "%{name}: desativado"
   done: "Pronto"
+  files_sent: "Arquivos enviados"
+  file_received: "%{name} recebido"
 
 errors:
   couldnt_reauthenticate: "Não foi possível renovar a chave"
@@ -240,3 +259,5 @@ errors:
   netcheck_failed: "A verificação de rede falhou"
   something_went_wrong: "Algo deu errado"
   couldnt_update_startup_setting: "Não foi possível atualizar a configuração de inicialização: %{error}"
+  couldnt_send_files: "Não foi possível enviar os arquivos"
+  no_file_picker: "Nenhum seletor de arquivos encontrado. Instale o zenity ou o kdialog para escolher arquivos e pastas."

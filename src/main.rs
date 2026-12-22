@@ -4,6 +4,7 @@ mod app;
 mod autostart;
 mod health;
 mod notify;
+mod taildrop;
 mod tailscale;
 mod theme;
 mod tray;

@@ -68,6 +68,12 @@ fn peer_row(app: &mut KitsuneApp, ui: &mut egui::Ui, palette: &Palette, peer: &P
                     app.ping_target = peer.display_name().to_owned();
                     app.dispatch_ping(peer.display_name().to_owned());
                 }
+                let send = ui.add_enabled(!app.picking && peer.can_receive_files(), egui::Button::new(t!("peers.send_file")));
+                if let Some(reason) = peer.no_file_sharing_reason() {
+                    send.on_disabled_hover_text(reason);
+                } else if send.clicked() {
+                    app.pick_files_to_send(peer.file_target().to_owned());
+                }
                 if peer.expired {
                     tag(ui, palette, palette.danger, &t!("peers.key_expired_tag"));
                 }

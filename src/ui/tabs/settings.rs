@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use egui::Color32;
 use rust_i18n::t;
 
@@ -50,6 +52,9 @@ pub(crate) fn render(app: &mut KitsuneApp, ui: &mut egui::Ui, palette: &Palette)
     notifications_card(ui, palette);
 
     ui.add_space(14.0);
+    taildrop_card(app, ui, palette);
+
+    ui.add_space(14.0);
     widgets::card(palette).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.label(egui::RichText::new(t!("settings.about")).font(egui::FontId::new(14.0, family_medium())).color(palette.text_primary));
@@ -93,6 +98,36 @@ fn notifications_card(ui: &mut egui::Ui, palette: &Palette) {
                 }
             });
         }
+    });
+}
+
+fn taildrop_card(app: &mut KitsuneApp, ui: &mut egui::Ui, palette: &Palette) {
+    widgets::card(palette).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(egui::RichText::new(t!("settings.taildrop")).font(egui::FontId::new(14.0, family_medium())).color(palette.text_primary));
+        ui.add_space(10.0);
+
+        toggle_row(ui, palette, &t!("settings.receive_files_title"), &t!("settings.receive_files_subtitle"), None, |ui| {
+            widgets::toggle_switch(ui, palette, &mut app.receive_files);
+        });
+
+        divider(ui, palette);
+
+        let folder = app.receive_folder.display().to_string();
+        toggle_row(ui, palette, &t!("settings.receive_folder_title"), &folder, None, |ui| {
+            if ui.button(t!("settings.open_folder")).clicked() {
+                let _ = open::that(&app.receive_folder);
+            }
+            if app.picker_unavailable {
+                let field = ui.add(widgets::input::text(&mut app.receive_folder_draft, &t!("settings.receive_folder_hint")));
+                if field.lost_focus() && !app.receive_folder_draft.trim().is_empty() {
+                    let folder = PathBuf::from(app.receive_folder_draft.trim());
+                    app.set_receive_folder(folder);
+                }
+            } else if ui.add_enabled(!app.picking, egui::Button::new(t!("settings.change_folder"))).clicked() {
+                app.pick_receive_folder();
+            }
+        });
     });
 }
 
