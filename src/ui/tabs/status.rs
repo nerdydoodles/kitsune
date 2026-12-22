@@ -11,6 +11,7 @@ use crate::widgets;
 const LINUX_DNS_KB: &str = "https://tailscale.com/kb/1188/linux-dns";
 const SUBNETS_KB: &str = "https://tailscale.com/kb/1019/subnets";
 const CAPTIVE_PORTAL_PROBE: &str = "http://neverssl.com";
+const KEY_EXPIRY_WARNING_DAYS: i64 = 14;
 const COPIED_FEEDBACK: std::time::Duration = std::time::Duration::from_millis(1200);
 
 pub(crate) fn render(app: &mut KitsuneApp, ui: &mut egui::Ui, palette: &Palette) {
@@ -46,6 +47,23 @@ pub(crate) fn render(app: &mut KitsuneApp, ui: &mut egui::Ui, palette: &Palette)
         }
         if let Some(exit) = status.active_exit_node() {
             info_row(ui, palette, &t!("status.exit_node"), exit.display_name());
+        }
+        let key_days = status.self_.key_expires_in_days(tailscale::unix_now());
+        if let Some(days) = key_days {
+            let value = match days {
+                d if d < 0 => t!("status.key_expired"),
+                0 => t!("status.key_expires_today"),
+                d => t!("status.key_expires_in", days = d),
+            };
+            info_row(ui, palette, &t!("status.key_expiry"), &value);
+        }
+        if key_days.is_some_and(|d| d <= KEY_EXPIRY_WARNING_DAYS) {
+            ui.add_space(6.0);
+            ui.label(egui::RichText::new(t!("status.key_expiry_warning")).size(12.5).color(palette.warning));
+            ui.add_space(4.0);
+            if ui.add_enabled(!app.busy && app.login.is_none(), egui::Button::new(t!("status.reauthenticate"))).clicked() {
+                app.reauthenticate();
+            }
         }
 
         if status.needs_login() {

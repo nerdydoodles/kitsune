@@ -29,6 +29,12 @@ chrome:
   no_commands: "Nenhum comando executado ainda."
 
 status:
+  key_expiry: "Expiração da chave"
+  key_expires_in: "em %{days} dias"
+  key_expires_today: "hoje"
+  key_expired: "expirada"
+  key_expiry_warning: "A chave deste dispositivo expira em breve. Renove agora para ele não cair da tailnet; as conexões continuam enquanto você faz login."
+  reauthenticate: "Reautenticar"
   state: "Estado"
   state_connected: "Conectado"
   state_disconnected: "Desconectado"
@@ -61,6 +67,12 @@ status:
   health_warnings: "Avisos de saúde"
 
 peers:
+  search_hint: "Buscar por nome, IP ou SO"
+  show_offline: "Mostrar offline"
+  no_matches: "Nenhum peer encontrado."
+  magic_dns: "MagicDNS"
+  os: "SO"
+  key_expired_tag: "chave expirada"
   empty: "Nenhum peer nessa tailnet ainda."
   ping: "Ping"
   exit_node_tag: "exit node"
@@ -160,6 +172,7 @@ tray:
   quit: "Sair"
 
 success:
+  reauthenticated: "Chave renovada"
   daemon_started: "Tailscale iniciado"
   tailscale_updated: "Tailscale atualizado"
   ip_forwarding_enabled: "Encaminhamento de IP ativado"
@@ -178,6 +191,7 @@ success:
   done: "Pronto"
 
 errors:
+  couldnt_reauthenticate: "Não foi possível renovar a chave"
   couldnt_start_daemon: "Não foi possível iniciar o Tailscale"
   couldnt_update_tailscale: "Não foi possível atualizar o Tailscale"
   couldnt_enable_ip_forwarding: "Não foi possível ativar o encaminhamento de IP"

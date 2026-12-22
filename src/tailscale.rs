@@ -217,9 +217,62 @@ pub struct PeerStatus {
     pub exit_node: bool,
     #[serde(rename = "ExitNodeOption", default)]
     pub exit_node_option: bool,
+    #[serde(rename = "KeyExpiry", default)]
+    pub key_expiry: Option<String>,
+    #[serde(rename = "Expired", default)]
+    pub expired: bool,
+}
+
+pub fn unix_now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+// ! Only needs the date and time of the RFC 3339 timestamps `status --json`
+// emits (`2027-06-19T15:42:15Z`, optionally with fractional seconds or an
+// offset); a whole date-time crate for this one field isn't worth it.
+fn parse_rfc3339_unix(value: &str) -> Option<i64> {
+    let (date, rest) = value.split_once('T')?;
+    let mut date = date.split('-').map(|p| p.parse::<i64>().ok());
+    let (year, month, day) = (date.next()??, date.next()??, date.next()??);
+    let time_end = rest.find(['Z', '+', '-', '.']).unwrap_or(rest.len());
+    let mut time = rest[..time_end].split(':').map(|p| p.parse::<i64>().ok());
+    let (hour, minute, second) = (time.next()??, time.next()??, time.next()??);
+    let offset = match rest.rfind(['+', '-']).filter(|&i| i >= time_end) {
+        Some(i) => {
+            let sign = if rest.as_bytes()[i] == b'-' { -1 } else { 1 };
+            let (h, m) = rest[i + 1..].split_once(':')?;
+            sign * (h.parse::<i64>().ok()? * 3600 + m.parse::<i64>().ok()? * 60)
+        }
+        None => 0,
+    };
+    let (y, m) = if month <= 2 { (year - 1, month + 9) } else { (year, month - 3) };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * m + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146097 + doe - 719468;
+    Some(days * 86400 + hour * 3600 + minute * 60 + second - offset)
 }
 
 impl PeerStatus {
+    pub fn key_expires_in_days(&self, now_unix: i64) -> Option<i64> {
+        let expiry = parse_rfc3339_unix(self.key_expiry.as_deref()?)?;
+        Some((expiry - now_unix).div_euclid(86400))
+    }
+
+    pub fn magic_dns_name(&self) -> &str {
+        self.dns_name.trim_end_matches('.')
+    }
+
+    pub fn matches(&self, query: &str) -> bool {
+        let query = query.trim().to_lowercase();
+        query.is_empty()
+            || [self.display_name(), self.magic_dns_name(), self.os.as_str()]
+                .into_iter()
+                .chain(self.tailscale_ips.iter().map(String::as_str))
+                .any(|field| field.to_lowercase().contains(&query))
+    }
+
     pub fn primary_ip(&self) -> &str {
         self.tailscale_ips.first().map(|s| s.as_str()).unwrap_or("")
     }
@@ -497,6 +550,8 @@ mod tests {
             online,
             exit_node: exit_active,
             exit_node_option: exit_option,
+            key_expiry: None,
+            expired: false,
         }
     }
 
@@ -594,6 +649,36 @@ mod tests {
         ));
         assert!(is_daemon_unreachable("failed to connect to local tailscaled; it doesn't appear to be running"));
         assert!(!is_daemon_unreachable("Access denied: prefs write access denied"));
+    }
+
+    #[test]
+    fn peer_search_matches_name_dns_ip_and_os() {
+        let p = peer("Laptop", "laptop.tail1234.ts.net.", &["100.64.0.7"], true, false, false);
+        assert!(p.matches(""));
+        assert!(p.matches("LAP"));
+        assert!(p.matches("tail1234"));
+        assert!(p.matches("100.64.0"));
+        assert!(p.matches("linux"));
+        assert!(!p.matches("phone"));
+        assert_eq!(p.magic_dns_name(), "laptop.tail1234.ts.net");
+    }
+
+    #[test]
+    fn rfc3339_timestamps_parse_to_unix_seconds() {
+        assert_eq!(parse_rfc3339_unix("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(parse_rfc3339_unix("2027-06-19T15:42:15Z"), Some(1_813_419_735));
+        assert_eq!(parse_rfc3339_unix("2027-06-19T15:42:15.123456789Z"), Some(1_813_419_735));
+        assert_eq!(parse_rfc3339_unix("2027-06-19T12:42:15-03:00"), Some(1_813_419_735));
+        assert_eq!(parse_rfc3339_unix("not a date"), None);
+    }
+
+    #[test]
+    fn key_expiry_counts_whole_days_left() {
+        let mut me = peer("me", "me.ts.net.", &[], true, false, false);
+        assert_eq!(me.key_expires_in_days(0), None);
+        me.key_expiry = Some("1970-01-11T12:00:00Z".to_owned());
+        assert_eq!(me.key_expires_in_days(0), Some(10));
+        assert_eq!(me.key_expires_in_days(11 * 86400), Some(-1));
     }
 
     #[test]

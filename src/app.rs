@@ -14,6 +14,7 @@ const STORAGE_THEME_KEY: &str = "theme";
 const STORAGE_MINIMIZE_TO_TRAY_KEY: &str = "minimize_to_tray_on_close";
 const STORAGE_LOCALE_KEY: &str = "locale";
 const STORAGE_LAST_EXIT_NODE_KEY: &str = "last_exit_node";
+const STORAGE_SHOW_OFFLINE_KEY: &str = "show_offline_peers";
 const TERMINAL_LOG_CAP: usize = 300;
 
 pub const SUPPORTED_LOCALES: [(&str, &str); 2] = [("en", "English"), ("pt-BR", "Português")];
@@ -44,6 +45,7 @@ fn friendly_action_label(label: &str) -> String {
         "switch" => t!("errors.couldnt_switch_accounts"),
         "remove-account" => t!("errors.couldnt_remove_account"),
         "add-account" => t!("errors.couldnt_add_account"),
+        "reauth" => t!("errors.couldnt_reauthenticate"),
         "exit-node" | "exit-node-off" => t!("errors.couldnt_set_exit_node"),
         "pref" => t!("errors.couldnt_update_preference"),
         "operator" => t!("errors.couldnt_grant_permission"),
@@ -65,6 +67,7 @@ fn success_message(label: &str) -> String {
         "switch" => t!("success.switched_account"),
         "remove-account" => t!("success.account_removed"),
         "add-account" => t!("success.account_added"),
+        "reauth" => t!("success.reauthenticated"),
         "exit-node" => t!("success.exit_node_set"),
         "exit-node-off" => t!("success.exit_node_off"),
         "operator" => t!("success.permission_granted"),
@@ -256,6 +259,9 @@ pub struct KitsuneApp {
     pub confirm_remove: Option<SwitchProfile>,
 
     pub copied_ip: Option<(String, Instant)>,
+    pub peer_filter: String,
+    pub show_offline_peers: bool,
+    pub expanded_peer: Option<String>,
 
     log_rx: Receiver<LogLine>,
     pub terminal_open: bool,
@@ -346,6 +352,9 @@ impl KitsuneApp {
             confirm_switch: None,
             confirm_remove: None,
             copied_ip: None,
+            peer_filter: String::new(),
+            show_offline_peers: cc.storage.and_then(|s| s.get_string(STORAGE_SHOW_OFFLINE_KEY)).is_none_or(|v| v == "true"),
+            expanded_peer: None,
             log_rx,
             terminal_open: false,
             terminal_log: VecDeque::new(),
@@ -409,6 +418,14 @@ impl KitsuneApp {
         } else {
             self.dispatch_connection(Action::Up);
         }
+    }
+
+    pub fn reauthenticate(&mut self) {
+        let login_server = self.prefs.as_ref().and_then(|p| p.login_server_arg());
+        let mut args = vec!["up", "--force-reauth"];
+        args.extend(login_server.as_deref());
+        self.start_login("reauth", &args, None);
+        self.tab = Tab::Status;
     }
 
     pub fn add_account(&mut self) {
@@ -772,6 +789,7 @@ impl eframe::App for KitsuneApp {
         storage.set_string(STORAGE_THEME_KEY, self.theme.label().to_owned());
         storage.set_string(STORAGE_MINIMIZE_TO_TRAY_KEY, self.minimize_to_tray_on_close.to_string());
         storage.set_string(STORAGE_LOCALE_KEY, rust_i18n::locale().to_string());
+        storage.set_string(STORAGE_SHOW_OFFLINE_KEY, self.show_offline_peers.to_string());
         storage.set_string(STORAGE_LAST_EXIT_NODE_KEY, self.last_exit_node.clone().unwrap_or_default());
     }
 }

@@ -29,6 +29,12 @@ chrome:
   no_commands: "No commands run yet."
 
 status:
+  key_expiry: "Key expiry"
+  key_expires_in: "in %{days} days"
+  key_expires_today: "today"
+  key_expired: "expired"
+  key_expiry_warning: "This device's key expires soon. Renew it now so it doesn't drop off the tailnet; existing connections stay up while you sign in."
+  reauthenticate: "Reauthenticate"
   state: "State"
   state_connected: "Connected"
   state_disconnected: "Disconnected"
@@ -61,6 +67,12 @@ status:
   health_warnings: "Health warnings"
 
 peers:
+  search_hint: "Search by name, IP or OS"
+  show_offline: "Show offline"
+  no_matches: "No peers match."
+  magic_dns: "MagicDNS"
+  os: "OS"
+  key_expired_tag: "key expired"
   empty: "No peers on this tailnet yet."
   ping: "Ping"
   exit_node_tag: "exit node"
@@ -160,6 +172,7 @@ tray:
   quit: "Quit"
 
 success:
+  reauthenticated: "Key renewed"
   daemon_started: "Tailscale started"
   tailscale_updated: "Tailscale updated"
   ip_forwarding_enabled: "IP forwarding turned on"
@@ -178,6 +191,7 @@ success:
   done: "Done"
 
 errors:
+  couldnt_reauthenticate: "Couldn't renew the key"
   couldnt_start_daemon: "Couldn't start Tailscale"
   couldnt_update_tailscale: "Couldn't update Tailscale"
   couldnt_enable_ip_forwarding: "Couldn't turn on IP forwarding"
