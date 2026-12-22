@@ -54,6 +54,7 @@ fn friendly_action_label(label: &str) -> String {
         "ip-forwarding" => t!("errors.couldnt_enable_ip_forwarding"),
         "ping" => t!("errors.ping_failed"),
         "netcheck" => t!("errors.netcheck_failed"),
+        "bugreport" => t!("errors.couldnt_create_bug_report"),
         _ => t!("errors.something_went_wrong"),
     }
     .into_owned()
@@ -74,6 +75,7 @@ fn success_message(label: &str) -> String {
         "start-daemon" => t!("success.daemon_started"),
         "update" => t!("success.tailscale_updated"),
         "ip-forwarding" => t!("success.ip_forwarding_enabled"),
+        "bugreport" => t!("success.bug_report_copied"),
         _ => t!("success.done"),
     }
     .into_owned()
@@ -114,6 +116,7 @@ pub enum Action {
     SetBoolPref(&'static str, bool),
     Ping(String),
     Netcheck,
+    BugReport,
     GrantOperatorPermission,
     SuggestExitNode,
     StartDaemon,
@@ -182,6 +185,10 @@ fn spawn_worker(action_rx: Receiver<Action>, event_tx: Sender<Event>) {
                     "netcheck",
                     tailscale::netcheck().map_err(|e| e.to_string()),
                 ),
+                Action::BugReport => Event::TextOutput(
+                    "bugreport",
+                    tailscale::bugreport().map_err(|e| e.to_string()),
+                ),
                 Action::GrantOperatorPermission => Event::ActionDone(
                     "operator",
                     tailscale::grant_operator_permission().map_err(|e| e.to_string()),
@@ -223,6 +230,7 @@ pub enum ToolRun {
     None,
     Ping,
     Netcheck,
+    BugReport,
 }
 
 pub struct KitsuneApp {
@@ -253,6 +261,8 @@ pub struct KitsuneApp {
     pub ping_target: String,
     pub ping_output: String,
     pub netcheck_output: String,
+    pub bug_report_id: Option<String>,
+    clipboard: Option<String>,
     pub tool_run: ToolRun,
 
     pub confirm_switch: Option<SwitchProfile>,
@@ -348,6 +358,8 @@ impl KitsuneApp {
             ping_target: String::new(),
             ping_output: String::new(),
             netcheck_output: String::new(),
+            bug_report_id: None,
+            clipboard: None,
             tool_run: ToolRun::None,
             confirm_switch: None,
             confirm_remove: None,
@@ -489,6 +501,11 @@ impl KitsuneApp {
     pub fn dispatch_netcheck(&mut self) {
         self.tool_run = ToolRun::Netcheck;
         self.dispatch(Action::Netcheck);
+    }
+
+    pub fn dispatch_bug_report(&mut self) {
+        self.tool_run = ToolRun::BugReport;
+        self.dispatch(Action::BugReport);
     }
 
     pub fn set_bool_pref(&mut self, flag: &'static str, value: bool) {
@@ -687,6 +704,11 @@ impl KitsuneApp {
                         Ok(text) => match label {
                             "ping" => self.ping_output = text,
                             "netcheck" => self.netcheck_output = text,
+                            "bugreport" => {
+                                self.clipboard = Some(text.clone());
+                                self.bug_report_id = Some(text);
+                                self.show_message(success_message(label), false);
+                            }
                             _ => {}
                         },
                         Err(e) => {
@@ -731,6 +753,9 @@ impl KitsuneApp {
 impl eframe::App for KitsuneApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.tick();
+        if let Some(text) = self.clipboard.take() {
+            ctx.copy_text(text);
+        }
 
         if self.pending_hide_frames > 0 {
             self.pending_hide_frames -= 1;

@@ -122,6 +122,9 @@ tools:
   run: "Run"
   netcheck_title: "Network check"
   run_netcheck: "Run netcheck"
+  bug_report_title: "Bug report"
+  bug_report_body: "Creates an ID that lets Tailscale support find this device's logs. Include it when you contact support or file an issue."
+  copy_bug_report_id: "Copy bug report ID"
 
 settings:
   start_at_login_title: "Start at login"
@@ -188,6 +191,7 @@ success:
   permission_granted: "Permission granted"
   pref_on: "%{name}: turned on"
   pref_off: "%{name}: turned off"
+  bug_report_copied: "Bug report ID copied"
   done: "Done"
 
 errors:
@@ -207,5 +211,6 @@ errors:
   couldnt_grant_permission: "Couldn't grant permission"
   ping_failed: "Ping failed"
   netcheck_failed: "Network check failed"
+  couldnt_create_bug_report: "Couldn't create a bug report"
   something_went_wrong: "Something went wrong"
   couldnt_update_startup_setting: "Couldn't update startup setting: %{error}"

@@ -122,6 +122,9 @@ tools:
   run: "Executar"
   netcheck_title: "Verificação de rede"
   run_netcheck: "Rodar netcheck"
+  bug_report_title: "Relatório de bug"
+  bug_report_body: "Gera um ID que permite ao suporte da Tailscale encontrar os logs deste dispositivo. Inclua-o ao falar com o suporte ou abrir uma issue."
+  copy_bug_report_id: "Copiar ID do relatório de bug"
 
 settings:
   start_at_login_title: "Iniciar no login"
@@ -188,6 +191,7 @@ success:
   permission_granted: "Permissão concedida"
   pref_on: "%{name}: ativado"
   pref_off: "%{name}: desativado"
+  bug_report_copied: "ID do relatório de bug copiado"
   done: "Pronto"
 
 errors:
@@ -207,5 +211,6 @@ errors:
   couldnt_grant_permission: "Não foi possível conceder a permissão"
   ping_failed: "O ping falhou"
   netcheck_failed: "A verificação de rede falhou"
+  couldnt_create_bug_report: "Não foi possível criar o relatório de bug"
   something_went_wrong: "Algo deu errado"
   couldnt_update_startup_setting: "Não foi possível atualizar a configuração de inicialização: %{error}"

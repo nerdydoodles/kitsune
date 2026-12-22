@@ -487,6 +487,15 @@ pub fn netcheck() -> Result<String> {
     run_with_timeout(&["netcheck"], Duration::from_secs(30))
 }
 
+pub fn bugreport() -> Result<String> {
+    let out = run_with_timeout(&["bugreport"], Duration::from_secs(60))?;
+    parse_bugreport_id(&out).context("`tailscale bugreport` printed no ID")
+}
+
+fn parse_bugreport_id(out: &str) -> Option<String> {
+    out.trim().lines().map(str::trim).rfind(|line| !line.is_empty()).map(str::to_owned)
+}
+
 pub fn is_daemon_unreachable(message: &str) -> bool {
     let message = message.to_lowercase();
     message.contains("failed to connect to local tailscale daemon") || message.contains("failed to connect to local tailscaled")
@@ -688,6 +697,13 @@ mod tests {
             Some("router".to_owned())
         );
         assert_eq!(parse_exit_node_suggestion("No exit node suggestion is available.\n"), None);
+    }
+
+    #[test]
+    fn bugreport_id_is_the_last_non_empty_line() {
+        assert_eq!(parse_bugreport_id("BUG-abc-20261222T000000Z-def\n"), Some("BUG-abc-20261222T000000Z-def".to_owned()));
+        assert_eq!(parse_bugreport_id("warning: something\n\n  BUG-xyz  \n\n"), Some("BUG-xyz".to_owned()));
+        assert_eq!(parse_bugreport_id(" \n\n"), None);
     }
 
     #[test]
