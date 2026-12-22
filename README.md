@@ -154,6 +154,9 @@ happening under the hood.
 - **Start at login**, launching Kitsune minimized to the tray
 - **Close button minimizes to tray** instead of quitting, where a system
   tray is available
+- **Network rules** (needs NetworkManager): on untrusted Wi-Fi, connect and
+  use an exit node automatically; on trusted Wi-Fi and wired networks, go
+  direct. Rules only fire when the network changes, so manual changes stick
 - Language selector (English / Português)
 - An **About** card with the installed Kitsune and Tailscale versions
 - A **Sponsor this project** button
@@ -167,6 +170,13 @@ happening under the hood.
 - On the Flatpak build, "minimize to tray" doesn't work: it falls back to
   Wayland, which doesn't support hiding/showing the window the way the
   other packages do over X11. The tray icon and menu themselves still work.
+
+- Tailscale 1.88+ ships its own tray (`tailscale systray`). Running it next
+  to Kitsune gives you two icons doing the same thing; Kitsune points this
+  out once. To stop the official one from starting at login, run
+  `systemctl --user disable --now tailscale-systray` (if it was set up with
+  `tailscale configure systray --enable-startup=systemd`) or delete
+  `~/.config/autostart/tailscale-systray.desktop` (`--enable-startup=freedesktop`).
 
 ## Next releases
 

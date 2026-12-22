@@ -7,23 +7,35 @@ use std::time::{Duration, Instant};
 use rust_i18n::t;
 
 use crate::taildrop::{self, Pick};
-use crate::tailscale::{self, FileReceiver, Interactive, LogLine, Prefs, Status, SwitchProfile};
+use crate::tailscale::{
+    self, DnsQueryResult, DnsStatus, FileReceiver, Interactive, LogLine, NetcheckReport, NetfilterMode, Prefs, Status, SwitchProfile,
+};
 use crate::theme::{self, Palette, Theme};
 use crate::widgets::logo;
-use crate::{autostart, notify, tray};
+use crate::network::{self, Network, RuleAction};
+use crate::{autostart, notify, official_tray, tray};
 
 const STORAGE_THEME_KEY: &str = "theme";
 const STORAGE_MINIMIZE_TO_TRAY_KEY: &str = "minimize_to_tray_on_close";
 const STORAGE_LOCALE_KEY: &str = "locale";
 const STORAGE_LAST_EXIT_NODE_KEY: &str = "last_exit_node";
+const STORAGE_RECENT_LOCATION_EXIT_NODES_KEY: &str = "recent_location_exit_nodes";
+const RECENT_LOCATION_EXIT_NODES_CAP: usize = 5;
 const STORAGE_SHOW_OFFLINE_KEY: &str = "show_offline_peers";
 const STORAGE_RECEIVE_FILES_KEY: &str = "taildrop_receive_files";
 const STORAGE_RECEIVE_FOLDER_KEY: &str = "taildrop_receive_folder";
+const STORAGE_OFFICIAL_TRAY_DISMISSED_KEY: &str = "official_tray_notice_dismissed";
 const FILE_RECEIVER_RETRY: Duration = Duration::from_secs(30);
 const TERMINAL_LOG_CAP: usize = 300;
 const NOTIFY_QUIET_AFTER_ACTION: Duration = Duration::from_secs(5);
 
 pub const SUPPORTED_LOCALES: [(&str, &str); 2] = [("en", "English"), ("pt-BR", "Português")];
+
+fn push_recent(recent: &mut Vec<String>, name: &str, cap: usize) {
+    recent.retain(|n| n != name);
+    recent.insert(0, name.to_owned());
+    recent.truncate(cap);
+}
 
 fn detect_locale() -> String {
     let env_locale = std::env::var("LC_ALL").or_else(|_| std::env::var("LANG")).unwrap_or_default();
@@ -60,6 +72,8 @@ fn friendly_action_label(label: &str) -> String {
         "ip-forwarding" => t!("errors.couldnt_enable_ip_forwarding"),
         "ping" => t!("errors.ping_failed"),
         "netcheck" => t!("errors.netcheck_failed"),
+        "dns-status" => t!("errors.couldnt_read_dns"),
+        "dns-query" => t!("errors.dns_lookup_failed"),
         "send-files" => t!("errors.couldnt_send_files"),
         "bugreport" => t!("errors.couldnt_create_bug_report"),
         "hostname" => t!("errors.couldnt_rename_device"),
@@ -104,6 +118,9 @@ fn pref_success_message(flag: &str, value: bool) -> String {
         "stateful-filtering" => t!("preferences.stateful_filtering_title"),
         "snat-subnet-routes" => t!("preferences.snat_subnet_routes_title"),
         "sync" => t!("preferences.sync_title"),
+        "advertise-exit-node" => t!("preferences.advertise_exit_node_title"),
+        "report-posture" => t!("preferences.report_posture_title"),
+        "auto-update" => t!("preferences.auto_update_title"),
         _ => return t!("success.done").into_owned(),
     };
     if value {
@@ -111,6 +128,28 @@ fn pref_success_message(flag: &str, value: bool) -> String {
     } else {
         t!("success.pref_off", name = name).into_owned()
     }
+}
+
+pub fn netfilter_mode_label(flag_value: &str) -> String {
+    match NetfilterMode::from_flag_value(flag_value) {
+        Some(NetfilterMode::On) => t!("preferences.netfilter_on"),
+        Some(NetfilterMode::NoDivert) => t!("preferences.netfilter_nodivert"),
+        Some(NetfilterMode::Off) => t!("preferences.netfilter_off"),
+        None => flag_value.into(),
+    }
+    .into_owned()
+}
+
+fn pref_value_success_message(flag: &str, value: &str) -> String {
+    match (flag, value) {
+        ("advertise-routes", "") => t!("success.routes_cleared"),
+        ("advertise-routes", routes) => t!("success.routes_set", routes = routes.replace(',', ", ")),
+        ("netfilter-mode", mode) => t!("success.netfilter_mode_set", mode = netfilter_mode_label(mode)),
+        ("relay-server-port", "") => t!("success.relay_server_off"),
+        ("relay-server-port", port) => t!("success.relay_server_port_set", port = port),
+        _ => t!("success.done"),
+    }
+    .into_owned()
 }
 
 const SUCCESS_MESSAGE_DURATION: Duration = Duration::from_secs(4);
@@ -126,10 +165,14 @@ pub enum Action {
     RemoveProfile(String),
     SetExitNode(Option<String>),
     SetBoolPref(&'static str, bool),
+    SetPref(&'static str, String),
     SetHostname(String),
     SetNickname(String),
     Ping(String),
+    TryDirect(String),
     Netcheck,
+    DnsStatus,
+    DnsQuery(String),
     BugReport,
     GrantOperatorPermission,
     SuggestExitNode,
@@ -150,11 +193,17 @@ pub enum Event {
     Profiles(Result<Vec<SwitchProfile>, String>),
     ActionDone(&'static str, Result<(), String>),
     PrefDone(&'static str, bool, Result<(), String>),
+    PrefValueDone(&'static str, String, Result<(), String>),
     TextOutput(&'static str, Result<String, String>),
+    Netcheck(Box<Result<NetcheckReport, String>>),
+    DnsStatus(Box<Result<DnsStatus, String>>),
+    DnsQuery(Box<Result<DnsQueryResult, String>>),
     ExitNodeSuggestion(Option<String>),
     LoginDone(&'static str, Arc<Interactive>, Result<(), String>),
     FileReceived(String),
     Picked(PickPurpose, Option<Vec<PathBuf>>),
+    Network(Option<Network>),
+    OfficialTrayRunning,
 }
 
 pub struct LoginSession {
@@ -212,6 +261,10 @@ fn spawn_worker(action_rx: Receiver<Action>, event_tx: Sender<Event>) {
                     value,
                     tailscale::set_bool_pref(flag, value).map_err(|e| e.to_string()),
                 ),
+                Action::SetPref(flag, value) => {
+                    let result = tailscale::set_pref(flag, &value).map_err(|e| e.to_string());
+                    Event::PrefValueDone(flag, value, result)
+                }
                 Action::SetHostname(name) => Event::ActionDone(
                     "hostname",
                     tailscale::set_hostname(&name).map_err(|e| e.to_string()),
@@ -223,10 +276,14 @@ fn spawn_worker(action_rx: Receiver<Action>, event_tx: Sender<Event>) {
                 Action::Ping(host) => {
                     Event::TextOutput("ping", tailscale::ping(&host).map_err(|e| e.to_string()))
                 }
-                Action::Netcheck => Event::TextOutput(
-                    "netcheck",
-                    tailscale::netcheck().map_err(|e| e.to_string()),
-                ),
+                Action::TryDirect(host) => {
+                    Event::TextOutput("ping", tailscale::try_direct(&host).map_err(|e| e.to_string()))
+                }
+                Action::Netcheck => Event::Netcheck(Box::new(tailscale::netcheck().map_err(|e| e.to_string()))),
+                Action::DnsStatus => Event::DnsStatus(Box::new(tailscale::dns_status().map_err(|e| e.to_string()))),
+                Action::DnsQuery(name) => {
+                    Event::DnsQuery(Box::new(tailscale::dns_query(&name).map_err(|e| e.to_string())))
+                }
                 Action::BugReport => Event::TextOutput(
                     "bugreport",
                     tailscale::bugreport().map_err(|e| e.to_string()),
@@ -272,6 +329,7 @@ pub enum ToolRun {
     None,
     Ping,
     Netcheck,
+    DnsQuery,
     BugReport,
 }
 
@@ -302,7 +360,14 @@ pub struct KitsuneApp {
 
     pub ping_target: String,
     pub ping_output: String,
-    pub netcheck_output: String,
+    pub netcheck: Option<NetcheckReport>,
+    pub netcheck_show_raw: bool,
+    pub netcheck_show_all_derp: bool,
+    pub dns_status: Option<DnsStatus>,
+    pub dns_loading: bool,
+    pub dns_query_name: String,
+    pub dns_answer: Option<DnsQueryResult>,
+    shown_tab: Option<Tab>,
     pub bug_report_id: Option<String>,
     clipboard: Option<String>,
     pub tool_run: ToolRun,
@@ -310,6 +375,8 @@ pub struct KitsuneApp {
     pub confirm_switch: Option<SwitchProfile>,
     pub confirm_remove: Option<SwitchProfile>,
     pub hostname_draft: Option<String>,
+    pub routes_draft: Option<String>,
+    pub relay_port_draft: Option<String>,
     pub nickname_draft: Option<String>,
     pub use_custom_server: bool,
     pub custom_server: String,
@@ -339,12 +406,21 @@ pub struct KitsuneApp {
     tray_command_rx: Receiver<tray::TrayCommand>,
     tray_synced: Option<tray::TrayState>,
     pub last_exit_node: Option<String>,
+    pub recent_location_exit_nodes: Vec<String>,
+    pub exit_node_filter: String,
     pub exit_node_suggestion: Option<String>,
     force_quit: bool,
     pending_hide_frames: u8,
     window_focused: bool,
     notify_quiet_until: Instant,
     key_expiry_warned: HashSet<String>,
+
+    pub network_rules: network::Rules,
+    pub network: Option<Network>,
+    pub network_unavailable: bool,
+    network_applied: Option<Network>,
+    pub official_tray_running: bool,
+    pub official_tray_notice_dismissed: bool,
 }
 
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
@@ -426,13 +502,22 @@ impl KitsuneApp {
             last_poll: Instant::now() - POLL_INTERVAL,
             ping_target: String::new(),
             ping_output: String::new(),
-            netcheck_output: String::new(),
+            netcheck: None,
+            netcheck_show_raw: false,
+            netcheck_show_all_derp: false,
+            dns_status: None,
+            dns_loading: false,
+            dns_query_name: String::new(),
+            dns_answer: None,
+            shown_tab: None,
             bug_report_id: None,
             clipboard: None,
             tool_run: ToolRun::None,
             confirm_switch: None,
             confirm_remove: None,
             hostname_draft: None,
+            routes_draft: None,
+            relay_port_draft: None,
             nickname_draft: None,
             use_custom_server: false,
             custom_server: String::new(),
@@ -458,13 +543,38 @@ impl KitsuneApp {
             tray_command_rx,
             tray_synced: None,
             last_exit_node: cc.storage.and_then(|s| s.get_string(STORAGE_LAST_EXIT_NODE_KEY)).filter(|s| !s.is_empty()),
+            recent_location_exit_nodes: cc
+                .storage
+                .and_then(|s| s.get_string(STORAGE_RECENT_LOCATION_EXIT_NODES_KEY))
+                .map(|v| v.lines().filter(|l| !l.is_empty()).take(RECENT_LOCATION_EXIT_NODES_CAP).map(str::to_owned).collect())
+                .unwrap_or_default(),
+            exit_node_filter: String::new(),
             exit_node_suggestion: None,
             force_quit: false,
             pending_hide_frames: if start_minimized { START_MINIMIZED_HIDE_AFTER_FRAMES } else { 0 },
             window_focused: false,
             notify_quiet_until: Instant::now(),
             key_expiry_warned: HashSet::new(),
+            network_rules: network::Rules::load(cc.storage),
+            network: None,
+            network_unavailable: false,
+            network_applied: None,
+            official_tray_running: false,
+            official_tray_notice_dismissed: cc
+                .storage
+                .and_then(|s| s.get_string(STORAGE_OFFICIAL_TRAY_DISMISSED_KEY))
+                .is_some_and(|v| v == "true"),
         };
+        let event_tx = app.event_tx.clone();
+        network::spawn_watcher(move |network| {
+            let _ = event_tx.send(Event::Network(network));
+        });
+        if !app.official_tray_notice_dismissed {
+            let event_tx = app.event_tx.clone();
+            official_tray::spawn_detector(move || {
+                let _ = event_tx.send(Event::OfficialTrayRunning);
+            });
+        }
         app.send(Action::RefreshStatus);
         app.send(Action::RefreshPrefs);
         app.send(Action::RefreshProfiles);
@@ -590,9 +700,34 @@ impl KitsuneApp {
         self.dispatch(Action::Ping(host));
     }
 
+    pub fn dispatch_try_direct(&mut self, host: String) {
+        self.tool_run = ToolRun::Ping;
+        self.dispatch(Action::TryDirect(host));
+    }
+
     pub fn dispatch_netcheck(&mut self) {
         self.tool_run = ToolRun::Netcheck;
         self.dispatch(Action::Netcheck);
+    }
+
+    pub fn dispatch_dns_query(&mut self) {
+        self.tool_run = ToolRun::DnsQuery;
+        self.dispatch(Action::DnsQuery(self.dns_query_name.trim().to_owned()));
+    }
+
+    pub fn refresh_dns(&mut self) {
+        if !self.dns_loading {
+            self.dns_loading = true;
+            self.send(Action::DnsStatus);
+        }
+    }
+
+    fn finish_tool(&mut self, label: &str, error: Option<String>) {
+        self.busy = false;
+        self.tool_run = ToolRun::None;
+        if let Some(e) = error {
+            self.show_message(format!("{}: {e}", friendly_action_label(label)), true);
+        }
     }
 
     pub fn pick_receive_folder(&mut self) {
@@ -672,10 +807,38 @@ impl KitsuneApp {
                 "ssh" => prefs.run_ssh = value,
                 "webclient" => prefs.run_webclient = value,
                 "exit-node-allow-lan-access" => prefs.exit_node_allow_lan_access = value,
+                "advertise-exit-node" => prefs.advertise_exit_node = value,
+                "stateful-filtering" => prefs.stateful_filtering = value,
+                "report-posture" => prefs.report_posture = value,
+                "auto-update" => prefs.auto_update = value,
                 _ => {}
             }
         }
         self.dispatch(Action::SetBoolPref(flag, value));
+    }
+
+    pub fn set_advertise_routes(&mut self, routes: Vec<String>) {
+        self.routes_draft = None;
+        let value = routes.join(",");
+        if let Some(prefs) = &mut self.prefs {
+            prefs.advertise_routes = routes;
+        }
+        self.dispatch(Action::SetPref("advertise-routes", value));
+    }
+
+    pub fn set_netfilter_mode(&mut self, mode: NetfilterMode) {
+        if let Some(prefs) = &mut self.prefs {
+            prefs.netfilter_mode = mode;
+        }
+        self.dispatch(Action::SetPref("netfilter-mode", mode.flag_value().to_owned()));
+    }
+
+    pub fn set_relay_server_port(&mut self, port: String) {
+        self.relay_port_draft = None;
+        if let Some(prefs) = &mut self.prefs {
+            prefs.relay_server_port = port.clone();
+        }
+        self.dispatch(Action::SetPref("relay-server-port", port));
     }
 
     fn quiet_notifications(&mut self) {
@@ -754,6 +917,74 @@ impl KitsuneApp {
         self.minimize_to_tray_on_close = enabled;
     }
 
+    pub fn set_network_rules_enabled(&mut self, enabled: bool) {
+        self.network_rules.enabled = enabled;
+        if enabled {
+            self.network_applied = None;
+        }
+    }
+
+    pub fn dismiss_official_tray_notice(&mut self) {
+        self.official_tray_notice_dismissed = true;
+    }
+
+    fn apply_network_rules(&mut self) {
+        let Some(current) = self.network.clone().filter(|n| *n != Network::Offline) else { return };
+        if self.status.is_none() {
+            return;
+        }
+        let actions = network::decide(self.network_applied.as_ref(), &current, &self.network_rules);
+        self.network_applied = Some(current.clone());
+        let mut applied = false;
+        for action in actions {
+            applied |= self.run_rule_action(action);
+        }
+        if applied && !self.window_focused {
+            let body = match (&current, self.network_rules.is_trusted(&current)) {
+                (Network::Wifi(ssid), true) => t!("notifications.network_rule_trusted_body", name = ssid),
+                (Network::Wifi(ssid), false) => t!("notifications.network_rule_untrusted_body", name = ssid),
+                _ => t!("notifications.network_rule_wired_body"),
+            };
+            notify::send(notify::Category::NetworkRule, &t!("notifications.network_rule_title"), &body);
+        }
+    }
+
+    // ! Each step is skipped when tailscale is already in the wanted state, so
+    // a rule firing doesn't flash a banner (or run a `tailscale` command) for
+    // a no-op, and an interactive login is never started on its own.
+    fn run_rule_action(&mut self, action: RuleAction) -> bool {
+        let Some(status) = &self.status else { return false };
+        let running = status.is_running();
+        match action {
+            RuleAction::Connect => {
+                if running || self.connecting || status.needs_login() {
+                    return false;
+                }
+                self.connect();
+            }
+            RuleAction::Disconnect => {
+                if !running || self.connecting {
+                    return false;
+                }
+                self.dispatch_connection(Action::Down);
+            }
+            RuleAction::SetExitNode(target) => {
+                let auto = self.prefs.as_ref().is_some_and(|p| p.uses_auto_exit_node());
+                let active = status.active_exit_node().map(|p| p.display_name());
+                let already = match target.as_deref() {
+                    None => active.is_none() && !auto,
+                    Some(tailscale::AUTO_EXIT_NODE) => auto,
+                    Some(name) => !auto && active == Some(name),
+                };
+                if already {
+                    return false;
+                }
+                self.dispatch(Action::SetExitNode(target));
+            }
+        }
+        true
+    }
+
     pub fn toggle_theme(&mut self, ctx: &egui::Context) {
         self.theme = self.theme.toggled();
         self.palette = Palette::of(self.theme);
@@ -774,8 +1005,19 @@ impl KitsuneApp {
             exit_node: status.and_then(|s| s.active_exit_node()).map(|p| p.display_name().to_owned()),
             auto_exit_node: self.prefs.as_ref().is_some_and(|p| p.uses_auto_exit_node()),
             last_exit_node: self.last_exit_node.clone(),
-            exit_node_candidates: status
-                .map(|s| s.exit_node_candidates().iter().map(|p| p.display_name().to_owned()).collect())
+            has_exit_nodes: status.is_some_and(|s| !s.exit_node_candidates().is_empty()),
+            own_exit_nodes: status
+                .map(|s| s.own_exit_nodes().iter().map(|p| p.display_name().to_owned()).collect())
+                .unwrap_or_default(),
+            recent_location_exit_nodes: status
+                .map(|s| {
+                    let available = s.location_exit_nodes();
+                    self.recent_location_exit_nodes
+                        .iter()
+                        .filter(|name| available.iter().any(|p| p.display_name() == name.as_str()))
+                        .cloned()
+                        .collect()
+                })
                 .unwrap_or_default(),
             accounts: self
                 .profiles
@@ -806,7 +1048,12 @@ impl KitsuneApp {
                         if self.status_identity.as_ref() != Some(&identity) {
                             if self.status_identity.as_ref().is_some_and(|old| old.0 != identity.0) {
                                 self.ping_output.clear();
-                                self.netcheck_output.clear();
+                                self.netcheck = None;
+                                self.dns_status = None;
+                                self.dns_answer = None;
+                                if self.tab == Tab::Tools {
+                                    self.refresh_dns();
+                                }
                             }
                             self.status_identity = Some(identity);
                             self.send(Action::RefreshPrefs);
@@ -821,6 +1068,9 @@ impl KitsuneApp {
                         }
                         if let Some(active) = status.active_exit_node() {
                             self.last_exit_node = Some(active.display_name().to_owned());
+                            if active.is_location_based() {
+                                push_recent(&mut self.recent_location_exit_nodes, active.display_name(), RECENT_LOCATION_EXIT_NODES_CAP);
+                            }
                         }
                         self.notify_status_changes(&status);
                         self.status = Some(status);
@@ -868,6 +1118,15 @@ impl KitsuneApp {
                     }
                     self.refresh_all();
                 }
+                Event::PrefValueDone(flag, value, result) => {
+                    self.busy = false;
+                    self.quiet_notifications();
+                    match result {
+                        Ok(()) => self.show_message(pref_value_success_message(flag, &value), false),
+                        Err(e) => self.show_message(format!("{}: {e}", friendly_action_label("pref")), true),
+                    }
+                    self.refresh_all();
+                }
                 Event::LoginDone(label, process, result) => {
                     if self.login.as_ref().is_some_and(|l| Arc::ptr_eq(&l.process, &process)) {
                         self.login = None;
@@ -877,6 +1136,16 @@ impl KitsuneApp {
                     }
                 }
                 Event::ExitNodeSuggestion(suggestion) => self.exit_node_suggestion = suggestion,
+                Event::Network(network) => {
+                    self.network_unavailable = network.is_none();
+                    self.network = network;
+                }
+                Event::OfficialTrayRunning => {
+                    self.official_tray_running = true;
+                    if !self.official_tray_notice_dismissed {
+                        self.show_message(t!("official_tray.banner").into_owned(), false);
+                    }
+                }
                 Event::FileReceived(name) => {
                     notify::file_received(&name, &self.receive_folder.display().to_string());
                     self.show_message(t!("success.file_received", name = name).into_owned(), false);
@@ -902,7 +1171,6 @@ impl KitsuneApp {
                     match result {
                         Ok(text) => match label {
                             "ping" => self.ping_output = text,
-                            "netcheck" => self.netcheck_output = text,
                             "bugreport" => {
                                 self.clipboard = Some(text.clone());
                                 self.bug_report_id = Some(text);
@@ -914,6 +1182,27 @@ impl KitsuneApp {
                             self.last_message =
                                 Some((format!("{}: {e}", friendly_action_label(label)), true, self.tab))
                         }
+                    }
+                }
+                Event::Netcheck(result) => match *result {
+                    Ok(report) => {
+                        self.netcheck = Some(report);
+                        self.finish_tool("netcheck", None);
+                    }
+                    Err(e) => self.finish_tool("netcheck", Some(e)),
+                },
+                Event::DnsQuery(result) => match *result {
+                    Ok(answer) => {
+                        self.dns_answer = Some(answer);
+                        self.finish_tool("dns-query", None);
+                    }
+                    Err(e) => self.finish_tool("dns-query", Some(e)),
+                },
+                Event::DnsStatus(result) => {
+                    self.dns_loading = false;
+                    match *result {
+                        Ok(status) => self.dns_status = Some(status),
+                        Err(e) => self.show_message(format!("{}: {e}", friendly_action_label("dns-status")), true),
                     }
                 }
             }
@@ -936,6 +1225,13 @@ impl KitsuneApp {
             self.settle_connection();
         }
 
+        if self.shown_tab != Some(self.tab) {
+            self.shown_tab = Some(self.tab);
+            if self.tab == Tab::Tools {
+                self.refresh_dns();
+            }
+        }
+
         if self.last_poll.elapsed() >= POLL_INTERVAL {
             self.last_poll = Instant::now();
             self.send(Action::RefreshStatus);
@@ -945,6 +1241,7 @@ impl KitsuneApp {
         }
 
         self.open_login_url_once();
+        self.apply_network_rules();
         self.sync_file_receiver();
         self.sync_tray();
     }
@@ -986,6 +1283,11 @@ impl eframe::App for KitsuneApp {
                         self.dispatch(Action::SetExitNode(name));
                     }
                 }
+                tray::TrayCommand::ShowExitNodes => {
+                    self.tab = Tab::ExitNode;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
                 tray::TrayCommand::SwitchProfile(id) => {
                     if !self.busy {
                         self.dispatch(Action::SwitchProfile(id));
@@ -1022,9 +1324,12 @@ impl eframe::App for KitsuneApp {
         storage.set_string(STORAGE_RECEIVE_FILES_KEY, self.receive_files.to_string());
         storage.set_string(STORAGE_RECEIVE_FOLDER_KEY, self.receive_folder.display().to_string());
         storage.set_string(STORAGE_LAST_EXIT_NODE_KEY, self.last_exit_node.clone().unwrap_or_default());
+        storage.set_string(STORAGE_RECENT_LOCATION_EXIT_NODES_KEY, self.recent_location_exit_nodes.join("\n"));
         for category in notify::Category::ALL {
             storage.set_string(category.storage_key(), notify::is_enabled(category).to_string());
         }
+        self.network_rules.save(storage);
+        storage.set_string(STORAGE_OFFICIAL_TRAY_DISMISSED_KEY, self.official_tray_notice_dismissed.to_string());
     }
 }
 
@@ -1044,6 +1349,24 @@ mod tests {
         assert_eq!(locale_for_env_value("en_US.UTF-8"), "en");
         assert_eq!(locale_for_env_value("de_DE.UTF-8"), "en");
         assert_eq!(locale_for_env_value(""), "en");
+    }
+
+    #[test]
+    fn push_recent_moves_to_front_dedupes_and_caps() {
+        let mut recent = Vec::new();
+        for name in ["a", "b", "c"] {
+            push_recent(&mut recent, name, 3);
+        }
+        assert_eq!(recent, vec!["c", "b", "a"]);
+
+        push_recent(&mut recent, "a", 3);
+        assert_eq!(recent, vec!["a", "c", "b"]);
+
+        push_recent(&mut recent, "a", 3);
+        assert_eq!(recent, vec!["a", "c", "b"]);
+
+        push_recent(&mut recent, "d", 3);
+        assert_eq!(recent, vec!["d", "a", "c"]);
     }
 
     #[test]

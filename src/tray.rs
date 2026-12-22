@@ -12,6 +12,7 @@ pub enum TrayCommand {
     ToggleConnection,
     SetExitNode(Option<String>),
     SwitchProfile(String),
+    ShowExitNodes,
     Quit,
 }
 
@@ -29,7 +30,9 @@ pub struct TrayState {
     pub exit_node: Option<String>,
     pub auto_exit_node: bool,
     pub last_exit_node: Option<String>,
-    pub exit_node_candidates: Vec<String>,
+    pub has_exit_nodes: bool,
+    pub own_exit_nodes: Vec<String>,
+    pub recent_location_exit_nodes: Vec<String>,
     pub accounts: Vec<TrayAccount>,
 }
 
@@ -103,7 +106,7 @@ impl ksni::Tray for AppTray {
             }
             .into(),
         ];
-        if state.connected && !state.exit_node_candidates.is_empty() {
+        if state.connected && state.has_exit_nodes {
             let none_checked = state.exit_node.is_none() && !state.auto_exit_node;
             let mut submenu = vec![
                 checkmark(t!("exit_node.none_title").into_owned(), none_checked, || TrayCommand::SetExitNode(None)),
@@ -112,11 +115,20 @@ impl ksni::Tray for AppTray {
                 }),
                 MenuItem::Separator,
             ];
-            submenu.extend(state.exit_node_candidates.iter().map(|name| {
+            submenu.extend(state.own_exit_nodes.iter().chain(&state.recent_location_exit_nodes).map(|name| {
                 let checked = !state.auto_exit_node && state.exit_node.as_deref() == Some(name.as_str());
                 let name = name.clone();
                 checkmark(name.clone(), checked, move || TrayCommand::SetExitNode(Some(name.clone())))
             }));
+            submenu.extend([
+                MenuItem::Separator,
+                StandardItem {
+                    label: t!("tray.more_exit_nodes").into_owned(),
+                    activate: Box::new(|tray: &mut AppTray| tray.send(TrayCommand::ShowExitNodes)),
+                    ..Default::default()
+                }
+                .into(),
+            ]);
             items.push(SubMenu { label: t!("tray.exit_nodes").into_owned(), submenu, ..Default::default() }.into());
             if let Some(last) = state.last_exit_node.clone().filter(|_| state.exit_node.is_none() && !state.auto_exit_node) {
                 let label = t!("tray.use_last_exit_node", name = last).into_owned();

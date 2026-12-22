@@ -158,9 +158,20 @@ quiser ver exatamente o que está acontecendo por baixo dos panos.
 - **Start at login**, iniciando o Kitsune minimizado na bandeja
 - **Close button minimizes to tray**, mantendo o app rodando em vez de
   fechar, onde existir uma bandeja do sistema
+- **Regras de rede** (precisa do NetworkManager): em Wi-Fi não confiável,
+  conecta e usa um exit node automaticamente; em Wi-Fi confiável e rede
+  cabeada, conexão direta. As regras só agem quando a rede muda, então
+  mudanças manuais continuam valendo
 - Seletor de idioma (English / Português)
 - Um card **About** com as versões instaladas do Kitsune e do Tailscale
 - Um botão **Sponsor this project**
+
+O Tailscale 1.88+ tem a própria bandeja (`tailscale systray`). Rodando junto
+com o Kitsune, aparecem dois ícones que fazem a mesma coisa; o Kitsune avisa
+uma vez. Pra ela não abrir mais no login, rode
+`systemctl --user disable --now tailscale-systray` (se foi configurada com
+`tailscale configure systray --enable-startup=systemd`) ou apague
+`~/.config/autostart/tailscale-systray.desktop` (`--enable-startup=freedesktop`).
 
 ## Próximos releases
 

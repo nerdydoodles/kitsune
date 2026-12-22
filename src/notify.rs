@@ -18,16 +18,18 @@ pub enum Category {
     HealthWarning,
     PeerOnline,
     FileReceived,
+    NetworkRule,
 }
 
 impl Category {
-    pub const ALL: [Category; 6] = [
+    pub const ALL: [Category; 7] = [
         Category::Connection,
         Category::ExitNodeLost,
         Category::KeyExpiring,
         Category::HealthWarning,
         Category::PeerOnline,
         Category::FileReceived,
+        Category::NetworkRule,
     ];
 
     pub fn storage_key(self) -> &'static str {
@@ -38,6 +40,7 @@ impl Category {
             Category::HealthWarning => "notify_health_warning",
             Category::PeerOnline => "notify_peer_online",
             Category::FileReceived => "notify_file_received",
+            Category::NetworkRule => "notify_network_rule",
         }
     }
 
@@ -57,6 +60,7 @@ static ENABLED: [AtomicBool; Category::ALL.len()] = [
     AtomicBool::new(Category::ALL[3].default_enabled()),
     AtomicBool::new(Category::ALL[4].default_enabled()),
     AtomicBool::new(Category::ALL[5].default_enabled()),
+    AtomicBool::new(Category::ALL[6].default_enabled()),
 ];
 
 pub fn is_enabled(category: Category) -> bool {
