@@ -2,7 +2,7 @@ use egui::{Align, CursorIcon, Layout};
 use rust_i18n::t;
 
 use crate::app::{KitsuneApp, Tab};
-use crate::tailscale::{self, PeerStatus};
+use crate::tailscale::{self, PeerConnection, PeerStatus};
 use crate::theme::{family_medium, Palette};
 use crate::ui::common::{empty_state, info_row};
 use crate::widgets;
@@ -52,7 +52,14 @@ fn peer_row(app: &mut KitsuneApp, ui: &mut egui::Ui, palette: &Palette, peer: &P
             let header = ui
                 .vertical(|ui| {
                     ui.label(egui::RichText::new(peer.display_name()).font(egui::FontId::new(14.0, family_medium())).color(palette.text_primary));
-                    ui.label(egui::RichText::new(format!("{}  ·  {}", peer.primary_ip(), peer.os)).size(11.5).color(palette.text_secondary));
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new(format!("{}  ·  {}", peer.primary_ip(), peer.os)).size(11.5).color(palette.text_secondary));
+                        if let Some(connection) = peer.connection() {
+                            ui.add_space(4.0);
+                            let (color, label) = connection_marker(palette, connection);
+                            tag(ui, palette, color, &label);
+                        }
+                    });
                 })
                 .response
                 .interact(egui::Sense::click());
@@ -97,7 +104,45 @@ fn tag(ui: &mut egui::Ui, palette: &Palette, color: egui::Color32, label: &str) 
     });
 }
 
+fn connection_marker(palette: &Palette, connection: PeerConnection<'_>) -> (egui::Color32, String) {
+    match connection {
+        PeerConnection::Direct(_) => (palette.success, t!("peers.conn_direct").into_owned()),
+        PeerConnection::PeerRelay(_) => (palette.warning, t!("peers.conn_peer_relay").into_owned()),
+        PeerConnection::Derp(relay) => (palette.warning, t!("peers.conn_relayed", relay = relay).into_owned()),
+        PeerConnection::Idle => (palette.text_muted, t!("peers.conn_idle").into_owned()),
+    }
+}
+
+fn connection_row(app: &mut KitsuneApp, ui: &mut egui::Ui, palette: &Palette, peer: &PeerStatus, connection: PeerConnection<'_>) {
+    let value = match connection {
+        PeerConnection::Direct(addr) => t!("peers.conn_direct_detail", addr = addr),
+        PeerConnection::PeerRelay(addr) => t!("peers.conn_peer_relay_detail", addr = addr),
+        PeerConnection::Derp(relay) => t!("peers.conn_relayed_detail", relay = relay),
+        PeerConnection::Idle => t!("peers.conn_idle_detail"),
+    };
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(t!("peers.connection")).size(12.5).color(palette.text_muted).font(egui::FontId::new(12.5, family_medium())));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if !matches!(connection, PeerConnection::Direct(_))
+                && ui
+                    .add_enabled(!app.busy, egui::Button::new(t!("peers.try_direct")))
+                    .on_hover_text(t!("peers.try_direct_help"))
+                    .clicked()
+            {
+                app.tab = Tab::Tools;
+                app.ping_target = peer.display_name().to_owned();
+                app.dispatch_try_direct(peer.display_name().to_owned());
+            }
+            ui.label(egui::RichText::new(value).size(12.5).color(palette.text_primary));
+        });
+    });
+    ui.add_space(2.0);
+}
+
 fn details(app: &mut KitsuneApp, ui: &mut egui::Ui, palette: &Palette, peer: &PeerStatus) {
+    if let Some(connection) = peer.connection() {
+        connection_row(app, ui, palette, peer, connection);
+    }
     if !peer.magic_dns_name().is_empty() {
         copy_row(app, ui, palette, &t!("peers.magic_dns"), peer.magic_dns_name());
     }

@@ -18,6 +18,7 @@ pub enum Icon {
     Terminal,
     ChevronUp,
     ChevronDown,
+    ChevronRight,
     Settings,
     Heart,
 }
@@ -40,6 +41,7 @@ impl Icon {
             Icon::Terminal => p::TERMINAL_WINDOW,
             Icon::ChevronUp => p::CARET_UP,
             Icon::ChevronDown => p::CARET_DOWN,
+            Icon::ChevronRight => p::CARET_RIGHT,
             Icon::Settings => p::GEAR_SIX,
             Icon::Heart => p::HEART,
         }
