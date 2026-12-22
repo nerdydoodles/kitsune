@@ -1,14 +1,16 @@
 use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use rust_i18n::t;
 
 use crate::taildrop::{self, Pick};
 use crate::tailscale::{
-    self, DnsQueryResult, DnsStatus, FileReceiver, Interactive, LogLine, NetcheckReport, NetfilterMode, Prefs, Status, SwitchProfile,
+    self, Availability, DnsQueryResult, DnsStatus, DriveShare, FileReceiver, Interactive, IpnWatcher, LockStatus, LogLine,
+    NetcheckReport, NetfilterMode, PeerStatus, PolicySetting, Prefs, Refresh, ServeEntry, ServeProtocol, ServeRequest, Service,
+    Status, SwitchProfile,
 };
 use crate::theme::{self, Palette, Theme};
 use crate::widgets::logo;
@@ -25,6 +27,9 @@ const STORAGE_SHOW_OFFLINE_KEY: &str = "show_offline_peers";
 const STORAGE_RECEIVE_FILES_KEY: &str = "taildrop_receive_files";
 const STORAGE_RECEIVE_FOLDER_KEY: &str = "taildrop_receive_folder";
 const STORAGE_OFFICIAL_TRAY_DISMISSED_KEY: &str = "official_tray_notice_dismissed";
+const STORAGE_PINNED_PEERS_KEY: &str = "pinned_peers";
+const STORAGE_CONFIRM_DISCONNECT_KEY: &str = "confirm_disconnect";
+const STORAGE_DISCONNECT_ON_QUIT_KEY: &str = "disconnect_on_quit";
 const FILE_RECEIVER_RETRY: Duration = Duration::from_secs(30);
 const TERMINAL_LOG_CAP: usize = 300;
 const NOTIFY_QUIET_AFTER_ACTION: Duration = Duration::from_secs(5);
@@ -74,10 +79,17 @@ fn friendly_action_label(label: &str) -> String {
         "netcheck" => t!("errors.netcheck_failed"),
         "dns-status" => t!("errors.couldnt_read_dns"),
         "dns-query" => t!("errors.dns_lookup_failed"),
+        "lock-status" => t!("errors.couldnt_read_lock_status"),
+        "services" => t!("errors.couldnt_list_services"),
+        "syspolicy" => t!("errors.couldnt_read_policies"),
         "send-files" => t!("errors.couldnt_send_files"),
         "bugreport" => t!("errors.couldnt_create_bug_report"),
         "hostname" => t!("errors.couldnt_rename_device"),
         "nickname" => t!("errors.couldnt_rename_account"),
+        "serve" | "funnel" => t!("errors.couldnt_share_port"),
+        "serve-off" => t!("errors.couldnt_stop_sharing_port"),
+        "drive-share" => t!("errors.couldnt_share_folder"),
+        "drive-unshare" => t!("errors.couldnt_unshare_folder"),
         _ => t!("errors.something_went_wrong"),
     }
     .into_owned()
@@ -102,6 +114,11 @@ fn success_message(label: &str) -> String {
         "bugreport" => t!("success.bug_report_copied"),
         "hostname" => t!("success.device_renamed"),
         "nickname" => t!("success.account_renamed"),
+        "serve" => t!("success.port_shared"),
+        "funnel" => t!("success.port_shared_public"),
+        "serve-off" => t!("success.port_sharing_stopped"),
+        "drive-share" => t!("success.folder_shared"),
+        "drive-unshare" => t!("success.folder_unshared"),
         _ => t!("success.done"),
     }
     .into_owned()
@@ -173,6 +190,9 @@ pub enum Action {
     Netcheck,
     DnsStatus,
     DnsQuery(String),
+    TailnetLockStatus,
+    ListServices,
+    ListSysPolicies,
     BugReport,
     GrantOperatorPermission,
     SuggestExitNode,
@@ -180,11 +200,18 @@ pub enum Action {
     UpdateTailscale,
     EnableIpForwarding,
     SendFiles(String, Vec<PathBuf>),
+    RefreshServe(String),
+    Serve(ServeRequest),
+    StopServe(ServeEntry),
+    RefreshDrive,
+    DriveShare(String, PathBuf),
+    DriveUnshare(String),
 }
 
 pub enum PickPurpose {
     ReceiveFolder,
     SendTo(String),
+    DriveFolder,
 }
 
 pub enum Event {
@@ -198,12 +225,17 @@ pub enum Event {
     Netcheck(Box<Result<NetcheckReport, String>>),
     DnsStatus(Box<Result<DnsStatus, String>>),
     DnsQuery(Box<Result<DnsQueryResult, String>>),
+    TailnetLock(Box<Result<Availability<LockStatus>, String>>),
+    Services(Result<Availability<Vec<Service>>, String>),
+    SysPolicies(Result<Availability<Vec<PolicySetting>>, String>),
     ExitNodeSuggestion(Option<String>),
     LoginDone(&'static str, Arc<Interactive>, Result<(), String>),
     FileReceived(String),
     Picked(PickPurpose, Option<Vec<PathBuf>>),
     Network(Option<Network>),
     OfficialTrayRunning,
+    Serve(Result<Vec<ServeEntry>, String>),
+    Drive(Result<Vec<DriveShare>, String>),
 }
 
 pub struct LoginSession {
@@ -284,6 +316,11 @@ fn spawn_worker(action_rx: Receiver<Action>, event_tx: Sender<Event>) {
                 Action::DnsQuery(name) => {
                     Event::DnsQuery(Box::new(tailscale::dns_query(&name).map_err(|e| e.to_string())))
                 }
+                Action::TailnetLockStatus => {
+                    Event::TailnetLock(Box::new(tailscale::lock_status().map_err(|e| e.to_string())))
+                }
+                Action::ListServices => Event::Services(tailscale::list_services().map_err(|e| e.to_string())),
+                Action::ListSysPolicies => Event::SysPolicies(tailscale::list_policies().map_err(|e| e.to_string())),
                 Action::BugReport => Event::TextOutput(
                     "bugreport",
                     tailscale::bugreport().map_err(|e| e.to_string()),
@@ -305,6 +342,24 @@ fn spawn_worker(action_rx: Receiver<Action>, event_tx: Sender<Event>) {
                     "ip-forwarding",
                     tailscale::enable_ip_forwarding().map_err(|e| e.to_string()),
                 ),
+                Action::RefreshServe(self_dns) => {
+                    Event::Serve(tailscale::serve_status(&self_dns).map_err(|e| e.to_string()))
+                }
+                Action::Serve(request) => Event::ActionDone(
+                    if request.funnel { "funnel" } else { "serve" },
+                    tailscale::serve(&request).map_err(|e| e.to_string()),
+                ),
+                Action::StopServe(entry) => {
+                    Event::ActionDone("serve-off", tailscale::stop_serve(&entry).map_err(|e| e.to_string()))
+                }
+                Action::RefreshDrive => Event::Drive(tailscale::drive_list().map_err(|e| e.to_string())),
+                Action::DriveShare(name, path) => Event::ActionDone(
+                    "drive-share",
+                    tailscale::drive_share(&name, &path).map_err(|e| e.to_string()),
+                ),
+                Action::DriveUnshare(name) => {
+                    Event::ActionDone("drive-unshare", tailscale::drive_unshare(&name).map_err(|e| e.to_string()))
+                }
             };
             if event_tx.send(event).is_err() {
                 break;
@@ -318,8 +373,10 @@ pub enum Tab {
     Status,
     Peers,
     ExitNode,
+    Sharing,
     Preferences,
     Accounts,
+    Tailnet,
     Tools,
     Settings,
 }
@@ -367,6 +424,10 @@ pub struct KitsuneApp {
     pub dns_loading: bool,
     pub dns_query_name: String,
     pub dns_answer: Option<DnsQueryResult>,
+    pub lock_status: Option<Result<Availability<LockStatus>, String>>,
+    pub services: Option<Result<Availability<Vec<Service>>, String>>,
+    pub policies: Option<Result<Availability<Vec<PolicySetting>>, String>>,
+    tailnet_pending: u8,
     shown_tab: Option<Tab>,
     pub bug_report_id: Option<String>,
     clipboard: Option<String>,
@@ -374,6 +435,8 @@ pub struct KitsuneApp {
 
     pub confirm_switch: Option<SwitchProfile>,
     pub confirm_remove: Option<SwitchProfile>,
+    pub confirm_disconnect: bool,
+    pub confirm_disconnect_open: bool,
     pub hostname_draft: Option<String>,
     pub routes_draft: Option<String>,
     pub relay_port_draft: Option<String>,
@@ -385,12 +448,16 @@ pub struct KitsuneApp {
     pub peer_filter: String,
     pub show_offline_peers: bool,
     pub expanded_peer: Option<String>,
+    pinned_peers: HashSet<String>,
 
     pub receive_files: bool,
     pub receive_folder: PathBuf,
     pub receive_folder_draft: String,
     file_receiver: Option<FileReceiver>,
     file_receiver_retry_at: Option<Instant>,
+    ipn_watcher: Option<IpnWatcher>,
+    watch: WatchSupervisor,
+    egui_ctx: egui::Context,
     pub picking: bool,
     pub picker_unavailable: bool,
 
@@ -400,6 +467,7 @@ pub struct KitsuneApp {
 
     pub start_on_boot: bool,
     pub minimize_to_tray_on_close: bool,
+    pub disconnect_on_quit: bool,
     pub tray_available: bool,
     tray_handle: Option<ksni::blocking::Handle<tray::AppTray>>,
     tray_restore_rx: Receiver<()>,
@@ -421,9 +489,139 @@ pub struct KitsuneApp {
     network_applied: Option<Network>,
     pub official_tray_running: bool,
     pub official_tray_notice_dismissed: bool,
+
+    pub serve: Option<Result<Vec<ServeEntry>, String>>,
+    pub serve_loading: bool,
+    pub serve_protocol: ServeProtocol,
+    pub serve_local_port: String,
+    pub serve_port: String,
+    pub serve_funnel: bool,
+    pub confirm_stop_serve: Option<ServeEntry>,
+    pub drive: Option<Result<Vec<DriveShare>, String>>,
+    pub drive_loading: bool,
+    pub drive_name: String,
+    pub drive_path: String,
+    pub confirm_unshare: Option<DriveShare>,
 }
 
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
+const WATCHED_POLL_INTERVAL: Duration = Duration::from_secs(20);
+const WATCH_DEBOUNCE: Duration = Duration::from_millis(300);
+const WATCH_RETRY: Duration = Duration::from_secs(60);
+const WATCH_RETRY_MAX: Duration = Duration::from_secs(10 * 60);
+const NO_WATCH_ENV: &str = "KITSUNE_NO_WATCH";
+
+fn send_refresh(action_tx: &Sender<Action>, refresh: Refresh) {
+    let _ = action_tx.send(Action::RefreshStatus);
+    if refresh == Refresh::All {
+        let _ = action_tx.send(Action::RefreshPrefs);
+        let _ = action_tx.send(Action::RefreshProfiles);
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum Debounced {
+    Send(Refresh),
+    FlushIn(Duration),
+    Wait,
+}
+
+// ! A burst of IPN notifications (a reconnect sends State, Prefs, peers,
+// health... within milliseconds) collapses into one refresh right away plus
+// at most one trailing refresh `WATCH_DEBOUNCE` later. The trailing flush
+// runs on its own timer, not in `tick`: frames can be a second or more apart
+// while the window is idle or hidden.
+#[derive(Default)]
+struct RefreshDebounce {
+    last_sent: Option<Instant>,
+    pending: Option<Refresh>,
+    flush_scheduled: bool,
+}
+
+impl RefreshDebounce {
+    fn request(&mut self, refresh: Refresh, now: Instant) -> Debounced {
+        self.pending = self.pending.max(Some(refresh));
+        match self.last_sent.map(|at| now.duration_since(at)) {
+            Some(elapsed) if elapsed < WATCH_DEBOUNCE => {
+                if self.flush_scheduled {
+                    Debounced::Wait
+                } else {
+                    self.flush_scheduled = true;
+                    Debounced::FlushIn(WATCH_DEBOUNCE - elapsed)
+                }
+            }
+            _ => match self.flush(now) {
+                Some(due) => Debounced::Send(due),
+                None => Debounced::Wait,
+            },
+        }
+    }
+
+    fn flush(&mut self, now: Instant) -> Option<Refresh> {
+        self.flush_scheduled = false;
+        let due = self.pending.take()?;
+        self.last_sent = Some(now);
+        Some(due)
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum WatchPhase {
+    Disabled,
+    Waiting { retry_at: Instant },
+    Running { connected: bool },
+}
+
+// ! The IPN watcher only ever slows the poll down while it's actually
+// delivering notifications; until then, and whenever it dies (tailscaled
+// restarting, or a CLI without `debug watch-ipn`), polling is back at
+// `POLL_INTERVAL` and the watcher is retried. A watcher that never got as
+// far as its first notification backs off further each time.
+struct WatchSupervisor {
+    phase: WatchPhase,
+    retry_delay: Duration,
+}
+
+impl WatchSupervisor {
+    fn new(enabled: bool, now: Instant) -> Self {
+        let phase = if enabled { WatchPhase::Waiting { retry_at: now } } else { WatchPhase::Disabled };
+        Self { phase, retry_delay: WATCH_RETRY }
+    }
+
+    fn poll_interval(&self, urgent: bool) -> Duration {
+        if !urgent && self.phase == (WatchPhase::Running { connected: true }) {
+            WATCHED_POLL_INTERVAL
+        } else {
+            POLL_INTERVAL
+        }
+    }
+
+    fn due_to_spawn(&self, now: Instant) -> bool {
+        matches!(self.phase, WatchPhase::Waiting { retry_at } if now >= retry_at)
+    }
+
+    fn spawned(&mut self) {
+        self.phase = WatchPhase::Running { connected: false };
+    }
+
+    fn connected(&mut self) {
+        if let WatchPhase::Running { connected } = &mut self.phase {
+            *connected = true;
+            self.retry_delay = WATCH_RETRY;
+        }
+    }
+
+    fn stopped(&mut self, now: Instant) {
+        if self.phase == WatchPhase::Disabled {
+            return;
+        }
+        let was_connected = self.phase == (WatchPhase::Running { connected: true });
+        self.phase = WatchPhase::Waiting { retry_at: now + self.retry_delay };
+        if !was_connected {
+            self.retry_delay = (self.retry_delay * 2).min(WATCH_RETRY_MAX);
+        }
+    }
+}
 const CONNECTION_SETTLE_TIMEOUT: Duration = Duration::from_secs(15);
 
 impl KitsuneApp {
@@ -509,12 +707,18 @@ impl KitsuneApp {
             dns_loading: false,
             dns_query_name: String::new(),
             dns_answer: None,
+            lock_status: None,
+            services: None,
+            policies: None,
+            tailnet_pending: 0,
             shown_tab: None,
             bug_report_id: None,
             clipboard: None,
             tool_run: ToolRun::None,
             confirm_switch: None,
             confirm_remove: None,
+            confirm_disconnect: cc.storage.and_then(|s| s.get_string(STORAGE_CONFIRM_DISCONNECT_KEY)).is_some_and(|v| v == "true"),
+            confirm_disconnect_open: false,
             hostname_draft: None,
             routes_draft: None,
             relay_port_draft: None,
@@ -525,11 +729,19 @@ impl KitsuneApp {
             peer_filter: String::new(),
             show_offline_peers: cc.storage.and_then(|s| s.get_string(STORAGE_SHOW_OFFLINE_KEY)).is_none_or(|v| v == "true"),
             expanded_peer: None,
+            pinned_peers: cc
+                .storage
+                .and_then(|s| s.get_string(STORAGE_PINNED_PEERS_KEY))
+                .map(|v| v.lines().filter(|l| !l.is_empty()).map(str::to_owned).collect())
+                .unwrap_or_default(),
             receive_files: cc.storage.and_then(|s| s.get_string(STORAGE_RECEIVE_FILES_KEY)).is_none_or(|v| v == "true"),
             receive_folder_draft: receive_folder.display().to_string(),
             receive_folder,
             file_receiver: None,
             file_receiver_retry_at: None,
+            ipn_watcher: None,
+            watch: WatchSupervisor::new(std::env::var_os(NO_WATCH_ENV).is_none_or(|v| v != "1"), Instant::now()),
+            egui_ctx: cc.egui_ctx.clone(),
             picking: false,
             picker_unavailable: false,
             log_rx,
@@ -537,6 +749,7 @@ impl KitsuneApp {
             terminal_log: VecDeque::new(),
             start_on_boot: autostart::is_enabled(),
             minimize_to_tray_on_close,
+            disconnect_on_quit: cc.storage.and_then(|s| s.get_string(STORAGE_DISCONNECT_ON_QUIT_KEY)).is_some_and(|v| v == "true"),
             tray_available,
             tray_handle,
             tray_restore_rx,
@@ -564,6 +777,18 @@ impl KitsuneApp {
                 .storage
                 .and_then(|s| s.get_string(STORAGE_OFFICIAL_TRAY_DISMISSED_KEY))
                 .is_some_and(|v| v == "true"),
+            serve: None,
+            serve_loading: false,
+            serve_protocol: ServeProtocol::Https,
+            serve_local_port: String::new(),
+            serve_port: String::new(),
+            serve_funnel: false,
+            confirm_stop_serve: None,
+            drive: None,
+            drive_loading: false,
+            drive_name: String::new(),
+            drive_path: String::new(),
+            confirm_unshare: None,
         };
         let event_tx = app.event_tx.clone();
         network::spawn_watcher(move |network| {
@@ -623,6 +848,14 @@ impl KitsuneApp {
             self.tab = Tab::Status;
         } else {
             self.dispatch_connection(Action::Up);
+        }
+    }
+
+    pub fn disconnect(&mut self) {
+        if self.confirm_disconnect {
+            self.confirm_disconnect_open = true;
+        } else {
+            self.dispatch_connection(Action::Down);
         }
     }
 
@@ -722,6 +955,25 @@ impl KitsuneApp {
         }
     }
 
+    pub fn tailnet_loading(&self) -> bool {
+        self.tailnet_pending > 0
+    }
+
+    pub fn refresh_tailnet(&mut self) {
+        if self.tailnet_loading() {
+            return;
+        }
+        self.tailnet_pending = 3;
+        self.send(Action::TailnetLockStatus);
+        self.send(Action::ListServices);
+        self.send(Action::ListSysPolicies);
+    }
+
+    fn tailnet_result<T>(&mut self, label: &str, result: Result<T, String>) -> Result<T, String> {
+        self.tailnet_pending = self.tailnet_pending.saturating_sub(1);
+        result.map_err(|e| format!("{}: {e}", friendly_action_label(label)))
+    }
+
     fn finish_tool(&mut self, label: &str, error: Option<String>) {
         self.busy = false;
         self.tool_run = ToolRun::None;
@@ -744,6 +996,49 @@ impl KitsuneApp {
         std::thread::spawn(move || {
             let _ = event_tx.send(Event::Picked(purpose, taildrop::pick(&kind)));
         });
+    }
+
+    pub fn pick_drive_folder(&mut self) {
+        let start = Some(self.drive_path.trim()).filter(|p| !p.is_empty()).map(PathBuf::from);
+        self.start_pick(PickPurpose::DriveFolder, Pick::Folder(start.unwrap_or_else(taildrop::home_dir)));
+    }
+
+    pub fn refresh_sharing(&mut self) {
+        self.refresh_serve();
+        self.refresh_drive();
+    }
+
+    // ! TCP entries' addresses need this device's MagicDNS name, so the
+    // serve config waits for the first status read; `tick` retries it.
+    fn refresh_serve(&mut self) {
+        if let Some(status) = self.status.as_ref().filter(|_| !self.serve_loading) {
+            self.serve_loading = true;
+            self.send(Action::RefreshServe(status.self_.magic_dns_name().to_owned()));
+        }
+    }
+
+    fn refresh_drive(&mut self) {
+        if !self.drive_loading {
+            self.drive_loading = true;
+            self.send(Action::RefreshDrive);
+        }
+    }
+
+    pub fn serve_request(&self) -> Option<ServeRequest> {
+        let local_port = tailscale::parse_port(&self.serve_local_port)?;
+        let serve_port = if self.serve_port.trim().is_empty() {
+            self.serve_protocol.default_serve_port().unwrap_or(local_port)
+        } else {
+            tailscale::parse_port(&self.serve_port)?
+        };
+        let funnel = self.serve_funnel && self.serve_protocol.supports_funnel();
+        Some(ServeRequest { protocol: self.serve_protocol, local_port, serve_port, funnel })
+    }
+
+    pub fn drive_share_request(&self) -> Option<(String, PathBuf)> {
+        let name = tailscale::normalize_share_name(&self.drive_name)?;
+        let path = self.drive_path.trim();
+        path.starts_with('/').then(|| (name, PathBuf::from(path)))
     }
 
     pub fn send_files(&mut self, target: String, files: Vec<PathBuf>) {
@@ -790,6 +1085,52 @@ impl KitsuneApp {
                 self.file_receiver_retry_at = None;
             }
             Err(_) => self.file_receiver_retry_at = Some(Instant::now() + FILE_RECEIVER_RETRY),
+        }
+    }
+
+    fn sync_ipn_watcher(&mut self) {
+        let now = Instant::now();
+        if let Some(watcher) = &self.ipn_watcher {
+            if watcher.has_exited() {
+                watcher.stop();
+                self.ipn_watcher = None;
+                self.watch.stopped(now);
+            } else if watcher.is_connected() {
+                self.watch.connected();
+            }
+        }
+        if !self.watch.due_to_spawn(now) {
+            return;
+        }
+        let action_tx = self.action_tx.clone();
+        let ctx = self.egui_ctx.clone();
+        let debounce = Arc::new(Mutex::new(RefreshDebounce::default()));
+        match IpnWatcher::spawn(move |refresh| {
+            let decision = debounce.lock().unwrap().request(refresh, Instant::now());
+            match decision {
+                Debounced::Send(due) => {
+                    send_refresh(&action_tx, due);
+                    ctx.request_repaint();
+                }
+                Debounced::FlushIn(delay) => {
+                    let (debounce, action_tx, ctx) = (debounce.clone(), action_tx.clone(), ctx.clone());
+                    std::thread::spawn(move || {
+                        std::thread::sleep(delay);
+                        let due = debounce.lock().unwrap().flush(Instant::now());
+                        if let Some(due) = due {
+                            send_refresh(&action_tx, due);
+                            ctx.request_repaint();
+                        }
+                    });
+                }
+                Debounced::Wait => {}
+            }
+        }) {
+            Ok(watcher) => {
+                self.ipn_watcher = Some(watcher);
+                self.watch.spawned();
+            }
+            Err(_) => self.watch.stopped(now),
         }
     }
 
@@ -985,6 +1326,20 @@ impl KitsuneApp {
         true
     }
 
+    pub fn is_pinned(&self, peer_id: &str) -> bool {
+        self.pinned_peers.contains(peer_id)
+    }
+
+    pub fn toggle_pin(&mut self, peer_id: &str) {
+        if !self.pinned_peers.remove(peer_id) {
+            self.pinned_peers.insert(peer_id.to_owned());
+        }
+    }
+
+    pub fn pinned_first<'a>(&self, peers: Vec<&'a PeerStatus>) -> Vec<&'a PeerStatus> {
+        tailscale::pinned_first(peers, &self.pinned_peers)
+    }
+
     pub fn toggle_theme(&mut self, ctx: &egui::Context) {
         self.theme = self.theme.toggled();
         self.palette = Palette::of(self.theme);
@@ -1007,7 +1362,7 @@ impl KitsuneApp {
             last_exit_node: self.last_exit_node.clone(),
             has_exit_nodes: status.is_some_and(|s| !s.exit_node_candidates().is_empty()),
             own_exit_nodes: status
-                .map(|s| s.own_exit_nodes().iter().map(|p| p.display_name().to_owned()).collect())
+                .map(|s| self.pinned_first(s.own_exit_nodes()).iter().map(|p| p.display_name().to_owned()).collect())
                 .unwrap_or_default(),
             recent_location_exit_nodes: status
                 .map(|s| {
@@ -1054,6 +1409,14 @@ impl KitsuneApp {
                                 if self.tab == Tab::Tools {
                                     self.refresh_dns();
                                 }
+                                self.lock_status = None;
+                                self.services = None;
+                                self.policies = None;
+                                if self.tab == Tab::Tailnet {
+                                    self.refresh_tailnet();
+                                }
+                                self.serve = None;
+                                self.drive = None;
                             }
                             self.status_identity = Some(identity);
                             self.send(Action::RefreshPrefs);
@@ -1105,6 +1468,22 @@ impl KitsuneApp {
                     }
                     if label == "operator" {
                         self.operator_grant_failed = result.is_err();
+                    }
+                    if matches!(label, "serve" | "funnel" | "serve-off" | "drive-share" | "drive-unshare") {
+                        if result.is_ok() {
+                            match label {
+                                "serve" | "funnel" => {
+                                    self.serve_local_port.clear();
+                                    self.serve_port.clear();
+                                }
+                                "drive-share" => {
+                                    self.drive_name.clear();
+                                    self.drive_path.clear();
+                                }
+                                _ => {}
+                            }
+                        }
+                        self.refresh_sharing();
                     }
                     self.report(label, result);
                     self.refresh_all();
@@ -1163,6 +1542,15 @@ impl KitsuneApp {
                             }
                         }
                         (PickPurpose::SendTo(target), Some(paths)) => self.send_files(target, paths),
+                        (PickPurpose::DriveFolder, Some(paths)) => {
+                            if let Some(folder) = paths.into_iter().next() {
+                                let suggested = folder.file_name().and_then(|n| tailscale::normalize_share_name(&n.to_string_lossy()));
+                                if let Some(name) = suggested.filter(|_| self.drive_name.trim().is_empty()) {
+                                    self.drive_name = name;
+                                }
+                                self.drive_path = folder.display().to_string();
+                            }
+                        }
                     }
                 }
                 Event::TextOutput(label, result) => {
@@ -1198,6 +1586,17 @@ impl KitsuneApp {
                     }
                     Err(e) => self.finish_tool("dns-query", Some(e)),
                 },
+                Event::TailnetLock(result) => self.lock_status = Some(self.tailnet_result("lock-status", *result)),
+                Event::Services(result) => self.services = Some(self.tailnet_result("services", result)),
+                Event::SysPolicies(result) => self.policies = Some(self.tailnet_result("syspolicy", result)),
+                Event::Serve(result) => {
+                    self.serve_loading = false;
+                    self.serve = Some(result);
+                }
+                Event::Drive(result) => {
+                    self.drive_loading = false;
+                    self.drive = Some(result);
+                }
                 Event::DnsStatus(result) => {
                     self.dns_loading = false;
                     match *result {
@@ -1230,9 +1629,24 @@ impl KitsuneApp {
             if self.tab == Tab::Tools {
                 self.refresh_dns();
             }
+            if self.tab == Tab::Tailnet {
+                self.refresh_tailnet();
+            }
+            if self.tab == Tab::Sharing {
+                self.refresh_sharing();
+            }
+        } else if self.tab == Tab::Sharing {
+            if self.serve.is_none() {
+                self.refresh_serve();
+            }
+            if self.drive.is_none() {
+                self.refresh_drive();
+            }
         }
 
-        if self.last_poll.elapsed() >= POLL_INTERVAL {
+        self.sync_ipn_watcher();
+        let urgent = self.connecting || self.login.is_some();
+        if self.last_poll.elapsed() >= self.watch.poll_interval(urgent) {
             self.last_poll = Instant::now();
             self.send(Action::RefreshStatus);
             if self.tab == Tab::Accounts {
@@ -1272,7 +1686,11 @@ impl eframe::App for KitsuneApp {
                 tray::TrayCommand::ToggleConnection => {
                     if !self.connecting {
                         if self.status.as_ref().is_some_and(|s| s.is_running()) {
-                            self.dispatch_connection(Action::Down);
+                            self.disconnect();
+                            if self.confirm_disconnect_open {
+                                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                            }
                         } else {
                             self.connect();
                         }
@@ -1314,6 +1732,15 @@ impl eframe::App for KitsuneApp {
         if let Some(receiver) = self.file_receiver.take() {
             receiver.stop();
         }
+        if let Some(watcher) = self.ipn_watcher.take() {
+            watcher.stop();
+        }
+        // ! Runs on the UI thread, not the worker: the worker may be stuck
+        // behind a slow call, and the process is about to end. Minimizing to
+        // the tray cancels the close, so this only fires on a real quit.
+        if self.disconnect_on_quit && self.status.as_ref().is_some_and(|s| s.is_running()) {
+            let _ = tailscale::down_before_quit();
+        }
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
@@ -1330,12 +1757,105 @@ impl eframe::App for KitsuneApp {
         }
         self.network_rules.save(storage);
         storage.set_string(STORAGE_OFFICIAL_TRAY_DISMISSED_KEY, self.official_tray_notice_dismissed.to_string());
+        storage.set_string(STORAGE_CONFIRM_DISCONNECT_KEY, self.confirm_disconnect.to_string());
+        storage.set_string(STORAGE_DISCONNECT_ON_QUIT_KEY, self.disconnect_on_quit.to_string());
+        let mut pinned: Vec<&str> = self.pinned_peers.iter().map(String::as_str).collect();
+        pinned.sort_unstable();
+        storage.set_string(STORAGE_PINNED_PEERS_KEY, pinned.join("\n"));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn debounce_sends_the_first_refresh_at_once_and_coalesces_the_burst() {
+        let start = Instant::now();
+        let ms = Duration::from_millis;
+        let mut debounce = RefreshDebounce::default();
+        assert_eq!(debounce.request(Refresh::Status, start), Debounced::Send(Refresh::Status));
+        assert_eq!(debounce.request(Refresh::Status, start + ms(50)), Debounced::FlushIn(WATCH_DEBOUNCE - ms(50)));
+        assert_eq!(debounce.request(Refresh::All, start + ms(100)), Debounced::Wait);
+        assert_eq!(debounce.request(Refresh::Status, start + ms(150)), Debounced::Wait);
+        assert_eq!(debounce.flush(start + WATCH_DEBOUNCE), Some(Refresh::All));
+        assert_eq!(
+            debounce.request(Refresh::Status, start + WATCH_DEBOUNCE + ms(10)),
+            Debounced::FlushIn(WATCH_DEBOUNCE - ms(10))
+        );
+    }
+
+    #[test]
+    fn debounce_sends_again_once_the_window_has_passed() {
+        let start = Instant::now();
+        let mut debounce = RefreshDebounce::default();
+        assert_eq!(debounce.request(Refresh::Status, start), Debounced::Send(Refresh::Status));
+        let later = start + WATCH_DEBOUNCE + Duration::from_millis(1);
+        assert_eq!(debounce.request(Refresh::Status, later), Debounced::Send(Refresh::Status));
+    }
+
+    #[test]
+    fn debounce_flush_with_nothing_pending_sends_nothing() {
+        let start = Instant::now();
+        let mut debounce = RefreshDebounce::default();
+        assert_eq!(debounce.flush(start), None);
+        assert_eq!(debounce.request(Refresh::Status, start), Debounced::Send(Refresh::Status));
+    }
+
+    #[test]
+    fn supervisor_polls_fast_until_the_watcher_delivers() {
+        let start = Instant::now();
+        let mut watch = WatchSupervisor::new(true, start);
+        assert!(watch.due_to_spawn(start));
+        assert_eq!(watch.poll_interval(false), POLL_INTERVAL);
+        watch.spawned();
+        assert!(!watch.due_to_spawn(start));
+        assert_eq!(watch.poll_interval(false), POLL_INTERVAL);
+        watch.connected();
+        assert_eq!(watch.poll_interval(false), WATCHED_POLL_INTERVAL);
+        assert_eq!(watch.poll_interval(true), POLL_INTERVAL);
+    }
+
+    #[test]
+    fn supervisor_falls_back_and_retries_after_the_watcher_dies() {
+        let start = Instant::now();
+        let mut watch = WatchSupervisor::new(true, start);
+        watch.spawned();
+        watch.connected();
+        watch.stopped(start);
+        assert_eq!(watch.poll_interval(false), POLL_INTERVAL);
+        assert!(!watch.due_to_spawn(start + WATCH_RETRY - Duration::from_secs(1)));
+        assert!(watch.due_to_spawn(start + WATCH_RETRY));
+    }
+
+    #[test]
+    fn supervisor_backs_off_when_the_watcher_never_connects() {
+        let mut now = Instant::now();
+        let mut watch = WatchSupervisor::new(true, now);
+        let mut delays = Vec::new();
+        for _ in 0..6 {
+            watch.spawned();
+            watch.stopped(now);
+            let WatchPhase::Waiting { retry_at } = watch.phase else { panic!("not waiting") };
+            delays.push((retry_at - now).as_secs());
+            now = retry_at;
+        }
+        assert_eq!(delays, [60, 120, 240, 480, 600, 600]);
+        watch.spawned();
+        watch.connected();
+        watch.stopped(now);
+        assert!(watch.due_to_spawn(now + WATCH_RETRY));
+    }
+
+    #[test]
+    fn supervisor_disabled_never_spawns_and_keeps_polling() {
+        let start = Instant::now();
+        let mut watch = WatchSupervisor::new(false, start);
+        assert!(!watch.due_to_spawn(start + WATCH_RETRY_MAX));
+        watch.stopped(start);
+        assert_eq!(watch.phase, WatchPhase::Disabled);
+        assert_eq!(watch.poll_interval(false), POLL_INTERVAL);
+    }
 
     #[test]
     fn locale_for_env_value_matches_any_pt_variant() {

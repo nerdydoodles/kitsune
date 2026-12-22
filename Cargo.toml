@@ -28,6 +28,7 @@ rust-i18n = "4"
 # added, for desktop notifications, so this pulls in no new crates.
 zbus = { version = "5", default-features = false, features = ["tokio", "blocking-api"] }
 winit = { version = "0.30.13", default-features = false, features = ["x11"] }
+qrcode = { version = "0.15", default-features = false }
 
 [profile.release]
 opt-level = 2

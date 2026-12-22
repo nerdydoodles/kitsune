@@ -2,7 +2,7 @@ use egui::{vec2, Align, Color32, CursorIcon, Layout, Rounding, Stroke};
 use rust_i18n::t;
 
 use crate::app::{Action, KitsuneApp};
-use crate::theme::{family_medium, Palette};
+use crate::theme::{family_medium, family_phosphor, Palette};
 use crate::widgets;
 use crate::widgets::icon::{self, Icon};
 
@@ -84,6 +84,19 @@ fn banner_close_button(ui: &mut egui::Ui, palette: &Palette) -> bool {
     response.clicked()
 }
 
+pub(crate) fn pin_button(ui: &mut egui::Ui, palette: &Palette, pinned: bool, idle_color: Color32) -> egui::Response {
+    let size = 16.0;
+    let (rect, response) = ui.allocate_exact_size(vec2(size + 6.0, size + 6.0), egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let color = if pinned { palette.warning } else { idle_color };
+        ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, Icon::Star.glyph(), egui::FontId::new(size, family_phosphor()), color);
+    }
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    response.on_hover_text(if pinned { t!("common.unpin") } else { t!("common.pin") })
+}
+
 pub(crate) fn info_row(ui: &mut egui::Ui, palette: &Palette, label: &str, value: &str) {
     ui.horizontal(|ui| {
         ui.label(egui::RichText::new(label).size(12.5).color(palette.text_muted).font(egui::FontId::new(12.5, family_medium())));
@@ -131,4 +144,25 @@ pub(crate) fn toggle_row(
         });
         ui.with_layout(Layout::right_to_left(Align::Center), draw_control);
     });
+}
+
+pub(crate) fn marker_row(ui: &mut egui::Ui, palette: &Palette, label: &str, color: Color32, value: &str) {
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(label).size(12.5).color(palette.text_muted).font(egui::FontId::new(12.5, family_medium())));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.label(egui::RichText::new(value).size(12.5).color(palette.text_primary));
+            widgets::status_dot(ui, color, 7.0);
+        });
+    });
+    ui.add_space(2.0);
+}
+
+pub(crate) fn card_title(ui: &mut egui::Ui, palette: &Palette, title: &str) {
+    ui.label(egui::RichText::new(title).font(egui::FontId::new(14.0, family_medium())).color(palette.text_primary));
+}
+
+pub(crate) fn section_label(ui: &mut egui::Ui, palette: &Palette, label: &str) {
+    ui.label(egui::RichText::new(label).font(egui::FontId::new(13.0, family_medium())).color(palette.text_primary));
+    ui.add_space(4.0);
 }

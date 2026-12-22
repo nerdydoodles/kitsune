@@ -72,3 +72,41 @@ fn main() -> eframe::Result<()> {
         Box::new(move |cc| Ok(Box::new(KitsuneApp::new(cc, start_minimized)))),
     )
 }
+
+#[cfg(test)]
+mod tests {
+    fn used_keys(dir: &std::path::Path, keys: &mut Vec<String>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                used_keys(&path, keys);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                let source = std::fs::read_to_string(&path).unwrap();
+                for chunk in source.split("t!(\"").skip(1) {
+                    let key = chunk.split('"').next().unwrap();
+                    if key.contains('.') && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.') {
+                        keys.push(key.to_owned());
+                    }
+                }
+            }
+        }
+    }
+
+    // ! Queries the backend directly instead of `t!`, which silently falls
+    // back to English and would hide a key missing from another locale.
+    #[test]
+    fn every_translated_key_exists_in_every_locale() {
+        let mut keys = Vec::new();
+        used_keys(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut keys);
+        assert!(keys.len() > 100, "found only {} t! keys", keys.len());
+        let missing: Vec<String> = crate::app::SUPPORTED_LOCALES
+            .iter()
+            .flat_map(|(locale, _)| {
+                keys.iter()
+                    .filter(|key| crate::_RUST_I18N_BACKEND.translate(locale, key).is_none())
+                    .map(move |key| format!("{locale}: {key}"))
+            })
+            .collect();
+        assert!(missing.is_empty(), "missing translations: {missing:#?}");
+    }
+}

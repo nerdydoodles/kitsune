@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use crate::tailscale::host_command;
 
-fn home_dir() -> PathBuf {
+pub fn home_dir() -> PathBuf {
     std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default()
 }
 

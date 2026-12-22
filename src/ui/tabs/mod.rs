@@ -3,5 +3,7 @@ pub(crate) mod exit_node;
 pub(crate) mod peers;
 pub(crate) mod preferences;
 pub(crate) mod settings;
+pub(crate) mod sharing;
 pub(crate) mod status;
+pub(crate) mod tailnet;
 pub(crate) mod tools;

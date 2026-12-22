@@ -7,8 +7,10 @@ pub enum Icon {
     Status,
     Peers,
     ExitNode,
+    Sharing,
     Preferences,
     Accounts,
+    Tailnet,
     Tools,
     Sun,
     Moon,
@@ -21,6 +23,7 @@ pub enum Icon {
     ChevronRight,
     Settings,
     Heart,
+    Star,
     Warning,
 }
 
@@ -31,8 +34,10 @@ impl Icon {
             Icon::Status => p::PULSE,
             Icon::Peers => p::USERS_THREE,
             Icon::ExitNode => p::ARROW_SQUARE_OUT,
+            Icon::Sharing => p::SHARE_NETWORK,
             Icon::Preferences => p::SLIDERS_HORIZONTAL,
             Icon::Accounts => p::USER_CIRCLE,
+            Icon::Tailnet => p::NETWORK,
             Icon::Tools => p::WRENCH,
             Icon::Sun => p::SUN,
             Icon::Moon => p::MOON,
@@ -45,6 +50,7 @@ impl Icon {
             Icon::ChevronRight => p::CARET_RIGHT,
             Icon::Settings => p::GEAR_SIX,
             Icon::Heart => p::HEART,
+            Icon::Star => p::STAR,
             Icon::Warning => p::WARNING,
         }
     }

@@ -58,6 +58,15 @@ pub fn draw(app: &mut KitsuneApp, ctx: &egui::Context) {
     if let Some(profile) = app.confirm_remove.clone() {
         modal::confirm_remove_modal(app, ctx, &palette, &profile);
     }
+    if app.confirm_disconnect_open {
+        modal::confirm_disconnect_modal(app, ctx, &palette);
+    }
+    if let Some(entry) = app.confirm_stop_serve.clone() {
+        modal::confirm_stop_serve_modal(app, ctx, &palette, &entry);
+    }
+    if let Some(share) = app.confirm_unshare.clone() {
+        modal::confirm_unshare_modal(app, ctx, &palette, &share);
+    }
 
     chrome::resize_handles(ctx);
 }
@@ -67,8 +76,10 @@ fn content(app: &mut KitsuneApp, ui: &mut egui::Ui, palette: &Palette) {
         Tab::Status => (t!("nav.status"), t!("subtitle.status")),
         Tab::Peers => (t!("nav.peers"), t!("subtitle.peers")),
         Tab::ExitNode => (t!("nav.exit_node"), t!("subtitle.exit_node")),
+        Tab::Sharing => (t!("nav.sharing"), t!("subtitle.sharing")),
         Tab::Preferences => (t!("nav.preferences"), t!("subtitle.preferences")),
         Tab::Accounts => (t!("nav.accounts"), t!("subtitle.accounts")),
+        Tab::Tailnet => (t!("nav.tailnet"), t!("subtitle.tailnet")),
         Tab::Tools => (t!("nav.tools"), t!("subtitle.tools")),
         Tab::Settings => (t!("nav.settings"), t!("subtitle.settings")),
     };
@@ -82,8 +93,10 @@ fn content(app: &mut KitsuneApp, ui: &mut egui::Ui, palette: &Palette) {
         Tab::Status => tabs::status::render(app, ui, palette),
         Tab::Peers => tabs::peers::render(app, ui, palette),
         Tab::ExitNode => tabs::exit_node::render(app, ui, palette),
+        Tab::Sharing => tabs::sharing::render(app, ui, palette),
         Tab::Preferences => tabs::preferences::render(app, ui, palette),
         Tab::Accounts => tabs::accounts::render(app, ui, palette),
+        Tab::Tailnet => tabs::tailnet::render(app, ui, palette),
         Tab::Tools => tabs::tools::render(app, ui, palette),
         Tab::Settings => tabs::settings::render(app, ui, palette),
     });
