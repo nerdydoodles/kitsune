@@ -85,9 +85,16 @@ impl Notification {
 }
 
 pub fn send(category: Category, title: &str, body: &str) {
-    if !is_enabled(category) {
-        return;
+    if is_enabled(category) {
+        deliver(title, body);
     }
+}
+
+pub fn copied(text: &str) {
+    deliver(&t!("success.copied"), text);
+}
+
+fn deliver(title: &str, body: &str) {
     static SENDER: OnceLock<Sender<(String, String)>> = OnceLock::new();
     let sender = SENDER.get_or_init(|| {
         let (tx, rx) = std::sync::mpsc::channel::<(String, String)>();
