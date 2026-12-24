@@ -412,6 +412,15 @@ narrative version, for orientation before you go looking.
   `tray.rs` runs on its own `ksni` thread; it hands off to `App::update` via
   a channel (`restore_tx`) instead, because a direct cross-thread viewport
   command is unreliable in practice.
+- **Tray labels built from tailnet data must go through `tray::escape`.**
+  dbusmenu reads a single `_` as a mnemonic marker and drops it, so
+  `my_host` rendered as "myhost". Hostnames, account names and exit nodes
+  all need `_` doubled.
+- **The tray menu keeps one shape; items are disabled, not hidden.** A
+  structural change (items added or removed) makes `ksni` re-export the
+  whole layout with new ids, and GNOME's AppIndicator then fails to open
+  submenus. Only the Accounts submenu and the operator line come and go.
+  The tray also stays `Status::Active` -- Waybar hides `Passive` items.
 - **egui's drag/pointer state needs a manual reset after a window-manager
   drag or resize.** `ui/chrome.rs` does this right after handing a
   drag/resize off to the window manager — without it, the next click
@@ -594,6 +603,16 @@ example JSON for the subcommands the app calls, and point `XDG_DATA_HOME`/
 untouched. To screenshot a tab other than Status, temporarily make the app
 start on it (the `tab:` field in `KitsuneApp::new`) and revert that before
 committing.
+
+The tray menu can't be screenshotted open, but it can be read and clicked
+over D-Bus, which also works while the window is hidden. Find the tray's
+bus name with `busctl --user list | grep StatusNotifierItem-<pid>`, then
+`busctl --user --json=short call -- <name> /MenuBar com.canonical.dbusmenu
+GetLayout iias 0 -1 0` dumps the menu (labels, `toggle-state`, `enabled`)
+and `... com.canonical.dbusmenu Event isvu <id> clicked i 0 0` clicks an
+item; `org.kde.StatusNotifierItem SecondaryActivate ii 0 0` on
+`/StatusNotifierItem` is a middle click. With a fake `tailscale` that logs
+its arguments, that verifies what each item actually runs.
 
 Use this before reporting a visual change as done, not instead of launching
 the app — font/rendering bugs in particular (wrong glyph, wrong font

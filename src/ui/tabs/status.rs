@@ -102,7 +102,7 @@ pub(crate) fn render(app: &mut KitsuneApp, ui: &mut egui::Ui, palette: &Palette)
                 }
                 let custom_server = app.prefs.as_ref().is_some_and(|p| p.uses_custom_control_server());
                 if !custom_server && ui.button(t!("status.admin_console")).clicked() {
-                    let _ = open::that("https://login.tailscale.com/admin/machines");
+                    let _ = open::that(crate::app::ADMIN_CONSOLE_URL);
                 }
             });
         }

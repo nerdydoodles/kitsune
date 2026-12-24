@@ -28,6 +28,8 @@ const STORAGE_RECEIVE_FILES_KEY: &str = "taildrop_receive_files";
 const STORAGE_RECEIVE_FOLDER_KEY: &str = "taildrop_receive_folder";
 const STORAGE_OFFICIAL_TRAY_DISMISSED_KEY: &str = "official_tray_notice_dismissed";
 const STORAGE_PINNED_PEERS_KEY: &str = "pinned_peers";
+const TRAY_MAX_DEVICES: usize = 10;
+pub const ADMIN_CONSOLE_URL: &str = "https://login.tailscale.com/admin/machines";
 const STORAGE_CONFIRM_DISCONNECT_KEY: &str = "confirm_disconnect";
 const STORAGE_DISCONNECT_ON_QUIT_KEY: &str = "disconnect_on_quit";
 const FILE_RECEIVER_RETRY: Duration = Duration::from_secs(30);
@@ -1354,9 +1356,21 @@ impl KitsuneApp {
 
     fn sync_tray(&mut self) {
         let status = self.status.as_ref();
+        let phase = match status {
+            _ if self.connecting => tray::Phase::Connecting,
+            Some(s) if s.is_running() => tray::Phase::Connected,
+            Some(s) if s.needs_login() => tray::Phase::NeedsLogin,
+            Some(_) => tray::Phase::Disconnected,
+            None if self.status_error.is_some() => tray::Phase::Unavailable,
+            None => tray::Phase::Loading,
+        };
         let state = tray::TrayState {
-            connected: status.is_some_and(|s| s.is_running()),
-            busy: self.connecting,
+            phase,
+            busy: self.connecting || self.busy,
+            operator_needed: self.operator_prompt_user().is_some() || self.needs_operator_fix(),
+            this_device: status
+                .filter(|s| !s.self_.primary_ip().is_empty())
+                .map(|s| (s.self_.display_name().to_owned(), s.self_.primary_ip().to_owned())),
             exit_node: status.and_then(|s| s.active_exit_node()).map(|p| p.display_name().to_owned()),
             auto_exit_node: self.prefs.as_ref().is_some_and(|p| p.uses_auto_exit_node()),
             last_exit_node: self.last_exit_node.clone(),
@@ -1374,6 +1388,32 @@ impl KitsuneApp {
                         .collect()
                 })
                 .unwrap_or_default(),
+            devices: status
+                .map(|s| {
+                    s.peers_sorted()
+                        .into_iter()
+                        .filter(|p| self.is_pinned(&p.id) && !p.is_location_based())
+                        .take(TRAY_MAX_DEVICES)
+                        .map(|p| tray::TrayDevice {
+                            name: p.display_name().to_owned(),
+                            ip: p.primary_ip().to_owned(),
+                            dns_name: p.magic_dns_name().to_owned(),
+                            file_target: p.can_receive_files().then(|| p.file_target().to_owned()),
+                            online: p.online,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+            prefs: self.prefs.as_ref().map(|p| tray::TrayPrefs {
+                accept_dns: p.accept_dns,
+                accept_routes: p.accept_routes,
+                shields_up: p.shields_up,
+                ssh: p.run_ssh,
+                advertise_exit_node: p.advertise_exit_node,
+                allow_lan: p.exit_node_allow_lan_access,
+            }),
+            admin_console: status.is_some_and(|s| !s.self_.id.is_empty())
+                && !self.prefs.as_ref().is_some_and(|p| p.uses_custom_control_server()),
             accounts: self
                 .profiles
                 .iter()
@@ -1692,7 +1732,12 @@ impl eframe::App for KitsuneApp {
                                 ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                             }
                         } else {
+                            let needs_login = self.status.as_ref().is_some_and(|s| s.needs_login());
                             self.connect();
+                            if needs_login {
+                                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                            }
                         }
                     }
                 }
@@ -1701,15 +1746,37 @@ impl eframe::App for KitsuneApp {
                         self.dispatch(Action::SetExitNode(name));
                     }
                 }
-                tray::TrayCommand::ShowExitNodes => {
-                    self.tab = Tab::ExitNode;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-                }
                 tray::TrayCommand::SwitchProfile(id) => {
                     if !self.busy {
                         self.dispatch(Action::SwitchProfile(id));
                     }
+                }
+                tray::TrayCommand::SetPref(flag, value) => {
+                    if !self.busy {
+                        self.set_bool_pref(flag, value);
+                    }
+                }
+                tray::TrayCommand::Copy(text) => {
+                    ctx.copy_text(text.clone());
+                    notify::copied(&text);
+                }
+                tray::TrayCommand::SendFile(target) => {
+                    if !self.picking {
+                        self.pick_files_to_send(target);
+                    }
+                }
+                tray::TrayCommand::OpenAdminConsole => {
+                    let _ = open::that(ADMIN_CONSOLE_URL);
+                }
+                tray::TrayCommand::Show(destination) => {
+                    match destination {
+                        tray::Destination::Main => {}
+                        tray::Destination::ExitNodes => self.tab = Tab::ExitNode,
+                        tray::Destination::Peers => self.tab = Tab::Peers,
+                        tray::Destination::Operator => self.tab = Tab::Status,
+                    }
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                 }
                 tray::TrayCommand::Quit => {
                     self.force_quit = true;
