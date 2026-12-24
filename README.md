@@ -93,9 +93,15 @@ happening under the hood.
 - Connection state, current tailnet, and this device's Tailscale IPs at a
   glance, with one-click copy
 - The active exit node, if you're using one
+- **Rename** this device, and see when its key expires, with a
+  **Reauthenticate** button before it does
 - **Log out** and a shortcut to your tailnet's **Admin console**
-- Health warnings from Tailscale surfaced automatically
-- A ready-to-open authentication link if this device still needs to log in
+- Health warnings from Tailscale surfaced automatically, most with a
+  one-click fix (accept routes, start the daemon, enable IP forwarding, ...)
+- A ready-to-open authentication link, also as a QR code, if this device
+  still needs to log in
+- Tells you when `tailscaled` isn't running or isn't responding, and offers
+  to start it
 
 ### Peers
 
@@ -104,6 +110,10 @@ happening under the hood.
 - Every machine on your tailnet, with live online/offline status
 - IP address and operating system for each peer
 - One-click **Ping**, jumping straight to Tools with the result
+- Copy a peer's IP, MagicDNS name or SSH command; search, hide offline
+  peers, and pin favorites to the top
+- Whether each peer is reached directly or through a relay
+- **Send files** with Taildrop; received files land in a folder you pick
 - Peers that can act as an exit node are tagged
 
 ### Exit node
@@ -112,7 +122,9 @@ happening under the hood.
 
 - Route all of this device's internet traffic through any peer that offers to
   be an exit node
-- Pick **None** for a direct connection
+- Pick **None** for a direct connection, or **Automatic** to let Tailscale
+  choose the best one; the last one you used is one click away
+- Mullvad exit nodes grouped by country and city, with search
 - **Allow LAN access** keeps your local network reachable while an exit node
   is active
 - Step-by-step guidance, with the exact command, when no peer currently
@@ -125,6 +137,8 @@ happening under the hood.
 - Accept DNS settings and subnet routes pushed from the admin console
 - **Shields Up** to block unsolicited incoming connections
 - Toggle the SSH server and the Tailscale web client
+- Advertise this device as an exit node or subnet router
+- Advanced preferences (auto-update, posture reporting, ...)
 - A "?" next to anything that needs a quick explanation
 - Shows the configured operator user, if any
 
@@ -137,6 +151,8 @@ happening under the hood.
   confirmation step first
 - **Remove** forgets an account on this device entirely, also confirmed since
   it can't be undone from inside the app
+- **Add account**, including on a custom control server (Headscale)
+- Give accounts a nickname
 - The active account is clearly marked
 
 ### Tools
@@ -145,7 +161,20 @@ happening under the hood.
 
 - **Ping** any hostname or IP on your tailnet
 - **Run netcheck** to check connectivity to Tailscale's own network
+- **DNS** diagnostics and lookups
+- **Copy a bug report ID** for Tailscale support
 - Raw output shown right below each command
+
+### Sharing
+
+- **Serve / Funnel**: see what this device shares on the tailnet or the
+  internet, and share a local port or folder
+- **Taildrive**: share folders with your tailnet
+
+### Tailnet
+
+- **Tailnet Lock** status, **Tailscale Services**, and the system policies
+  in effect on this device
 
 ### Settings
 
@@ -157,9 +186,24 @@ happening under the hood.
 - **Network rules** (needs NetworkManager): on untrusted Wi-Fi, connect and
   use an exit node automatically; on trusted Wi-Fi and wired networks, go
   direct. Rules only fire when the network changes, so manual changes stick
+- **Notifications** for connection changes, exit node loss, expiring keys,
+  health warnings, peers coming online and received files, each with its own
+  toggle
+- Confirm before disconnecting, and optionally disconnect when Kitsune quits
+- An update notice, with one-click update where your install allows it
 - Language selector (English / Português)
 - An **About** card with the installed Kitsune and Tailscale versions
 - A **Sponsor this project** button
+
+### System tray
+
+- A status line that says whether you're connected and through which exit
+  node
+- **This device** copies your Tailscale IP with one click
+- Switch or turn off the exit node, reuse the last one, and allow LAN access
+- Your pinned devices, with copy IP / MagicDNS name and send file
+- Switch accounts, toggle the main preferences, open the admin console
+- Middle-click connects or disconnects
 
 ## Known issues
 
@@ -180,7 +224,6 @@ happening under the hood.
 
 ## Next releases
 
-- In-app update checks
 - Localization for more languages
 - Native packages for more distros
 - Keyboard shortcuts for common actions (connect/disconnect, switching tabs,
