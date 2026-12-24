@@ -82,23 +82,28 @@ jobs:
             ## Features
 
             - **Status** -- connection state, current tailnet, device IPs with
-              one-click copy, active exit node, health warnings, log out, admin
-              console link.
+              one-click copy, rename, key expiry with reauthenticate, health
+              warnings with one-click fixes, login QR code, admin console link.
             - **Peers** -- every machine on your tailnet with live
-              online/offline status, IP, OS, and one-click ping.
-            - **Exit node** -- route all traffic through any peer that offers
-              to be one, or go direct, with an "allow LAN access" toggle.
+              online/offline status, copy IP / MagicDNS / SSH command, search,
+              pins, direct vs. relayed, ping, and Taildrop send/receive.
+            - **Exit node** -- any peer, Automatic, or Mullvad by country and
+              city, with "allow LAN access" and the last one a click away.
+            - **Sharing** -- Serve / Funnel and Taildrive.
             - **Preferences** -- accept DNS / subnet routes, Shields Up, SSH
-              server, web client, operator user.
-            - **Accounts** -- switch or log into any previously signed-in
-              account/tailnet on this device.
-            - **Tools** -- manual ping and `tailscale netcheck`, with output
-              shown inline.
-            - **Settings** -- start at login, minimize to tray, language
+              server, web client, advertise exit node / subnet routes, and
+              advanced preferences.
+            - **Accounts** -- add (also on Headscale), nickname, switch or
+              remove accounts.
+            - **Tailnet** -- Tailnet Lock, Tailscale Services, system policies.
+            - **Tools** -- ping, netcheck, DNS diagnostics, bug report ID.
+            - **Settings** -- notifications, network rules for untrusted
+              Wi-Fi, start at login, minimize to tray, update notice, language
               switcher (English / Português), sponsor link.
-            - System tray integration, dark/light theme, custom window chrome,
-              and a Terminal panel showing every `tailscale` command the app
-              runs.
+            - A system tray menu with status, copy IP, exit node, pinned
+              devices, accounts and preferences; dark/light theme, custom
+              window chrome, and a Terminal panel showing every `tailscale`
+              command the app runs.
             - Internationalized: English and Portuguese (pt-BR), switchable at
               runtime.
 
